@@ -16,6 +16,8 @@
   let extractedKeywords = "";
   let lastSolutionMarkdown = "";
   let quotaState = { remaining: 20, limit: 20, resetInSeconds: 0 };
+  let isExtracting = false;
+  let isSolving = false;
 
   // DOM Elements
   const btnThemeToggle = $("btnThemeToggle");
@@ -40,6 +42,7 @@
   const processBanner = $("processBanner");
   const processText = $("processText");
 
+  const ocrLoading = $("ocrLoading");
   const ocrPreview = $("ocrPreview");
   const btnToggleEdit = $("btnToggleEdit");
   const ocrTextEditor = $("ocrTextEditor");
@@ -111,7 +114,7 @@
       loadedImage = img;
       dropZone.classList.add("hidden");
       cropperWrapper.classList.remove("hidden");
-      btnRunOcr.disabled = false;
+      syncActionButtons();
       renderCanvasImage(true);
       setProcessStatus("idle", "Image loaded. Crop the question area (optional) and click Extract Text.");
     };
@@ -285,7 +288,7 @@
     btnChangeImage.addEventListener("click", () => {
       loadedImage = null;
       cropRect = null;
-      btnRunOcr.disabled = true;
+      syncActionButtons();
       cropperWrapper.classList.add("hidden");
       dropZone.classList.remove("hidden");
       dropZone.focus();
@@ -478,6 +481,15 @@
     }
   }
 
+  function syncActionButtons() {
+    const text = ocrTextEditor.value.trim();
+    const count = estimateTokens(ocrTextEditor.value);
+    const busy = isExtracting || isSolving;
+
+    btnRunOcr.disabled = !loadedImage || busy;
+    btnSolve.disabled = busy || quotaState.remaining <= 0 || !text || count > HARD_TOKEN_LIMIT;
+  }
+
   function updateTokenGuard() {
     const text = ocrTextEditor.value;
     const count = estimateTokens(text);
@@ -490,16 +502,15 @@
     tokenBarFill.classList.remove("warn", "danger");
     tokenSoftWarning.classList.add("hidden");
     tokenHardWarning.classList.add("hidden");
-    btnSolve.disabled = quotaState.remaining <= 0;
 
     if (count > HARD_TOKEN_LIMIT) {
       tokenBarFill.classList.add("danger");
       tokenHardWarning.classList.remove("hidden");
-      btnSolve.disabled = true;
     } else if (count > SOFT_TOKEN_LIMIT) {
       tokenBarFill.classList.add("warn");
       tokenSoftWarning.classList.remove("hidden");
     }
+    syncActionButtons();
   }
 
   // ========================
@@ -596,12 +607,17 @@
   }
 
   async function handleRunOcr() {
-    if (!loadedImage) {
-      setProcessStatus("error", "Please add an image first.");
+    if (!loadedImage || isExtracting || isSolving) {
+      if (!loadedImage) setProcessStatus("error", "Please add an image first.");
       return;
     }
 
-    btnRunOcr.disabled = true;
+    isExtracting = true;
+    syncActionButtons();
+    ocrPreview.classList.add("hidden");
+    ocrTextEditor.classList.add("hidden");
+    btnToggleEdit.classList.add("hidden");
+    ocrLoading.classList.remove("hidden");
     setProcessStatus("working", "Cropping selection and extracting text...");
 
     try {
@@ -611,6 +627,7 @@
         mimeType: imgData.mimeType,
       });
 
+      ocrLoading.classList.add("hidden");
       ocrTextEditor.value = res.text || "";
       extractedKeywords = "";
       keywordsBox.classList.add("hidden");
@@ -624,9 +641,12 @@
         setProcessStatus("done", "Text extracted. Click Edit to modify, or click Solve.");
       }
     } catch (err) {
+      ocrLoading.classList.add("hidden");
+      setOcrViewMode(ocrTextEditor.value.trim() ? "preview" : "edit");
       setProcessStatus("error", `OCR error: ${err.message}`);
     } finally {
-      btnRunOcr.disabled = false;
+      isExtracting = false;
+      syncActionButtons();
     }
   }
 
@@ -653,7 +673,10 @@
       return;
     }
 
-    btnSolve.disabled = true;
+    if (isExtracting || isSolving) return;
+
+    isSolving = true;
+    syncActionButtons();
     // Immediately clear previous solution and show loading state
     solutionSection.classList.add("hidden");
     solutionEmptyState.classList.add("hidden");
@@ -680,6 +703,7 @@
       solutionEmptyState.classList.remove("hidden");
       setProcessStatus("error", `Solve error: ${err.message}`);
     } finally {
+      isSolving = false;
       updateTokenGuard();
     }
   }
