@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Homework Solver</title>
+  <link rel="icon" type="image/png" href="/logo.png" />
+  <link rel="apple-touch-icon" href="/logo.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
+    rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/marked@14.1.3/marked.min.js"></script>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+
+<body>
+  <div class="bg-layer bg-layer-dark" aria-hidden="true"></div>
+  <div class="bg-layer bg-layer-light" aria-hidden="true"></div>
+  <div class="bg-orb orb-1" aria-hidden="true"></div>
+  <div class="bg-orb orb-2" aria-hidden="true"></div>
+  <div class="bg-orb orb-3" aria-hidden="true"></div>
+
+  <div class="app-shell">
+    <!-- Top Glass Navbar -->
+    <header class="glass-card navbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M4 8V6a2 2 0 0 1 2-2h2" />
+            <path d="M4 16v2a2 2 0 0 0 2 2h2" />
+            <path d="M16 4h2a2 2 0 0 1 2 2v2" />
+            <path d="M16 20h2a2 2 0 0 0 2-2v-2" />
+            <circle cx="11.5" cy="11.5" r="3.5" />
+            <path d="m16.5 16.5-2.2-2.2" />
+          </svg>
+        </div>
+        <div>
+          <h1>ImageSearch Solver</h1>
+        </div>
+      </div>
+
+      <div class="nav-actions">
+        <button id="btnThemeToggle" class="btn btn-icon theme-toggle" type="button" title="Toggle Dark / Light mode"
+          aria-label="Toggle Dark / Light mode">
+          <svg class="theme-svg sun-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2"></path>
+            <path d="M12 20v2"></path>
+            <path d="m4.93 4.93 1.41 1.41"></path>
+            <path d="m17.66 17.66 1.41 1.41"></path>
+            <path d="M2 12h2"></path>
+            <path d="M20 12h2"></path>
+            <path d="m6.34 17.66-1.41 1.41"></path>
+            <path d="m19.07 4.93-1.41 1.41"></path>
+          </svg>
+          <svg class="theme-svg moon-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main 2-Column Workspace -->
+    <main class="workspace-grid">
+      <!-- Left Column: Image Input, Crop & Extracted Question -->
+      <section class="glass-card panel-card">
+        <div class="panel-header">
+          <div>
+            <h2>1. Question</h2>
+          </div>
+        </div>
+
+        <!-- Paste / Drop Zone -->
+        <div id="dropZone" class="drop-zone" tabindex="0" role="region"
+          aria-label="Drop image here or click and press Ctrl+V to paste">
+          <div class="drop-zone-content">
+            <h3>Drop image here or click &amp; press Ctrl+V</h3>
+            <div class="input-buttons">
+              <button id="btnUpload" type="button" class="btn btn-primary">Upload</button>
+              <button id="btnMobileCamera" type="button" class="btn btn-glass">Camera</button>
+              <button id="btnWebcam" type="button" class="btn btn-glass">Webcam</button>
+              <button id="btnPasteClipboard" type="button" class="btn btn-glass">Paste</button>
+            </div>
+          </div>
+          <input id="fileInput" type="file" accept="image/*" class="hidden" />
+          <input id="cameraInput" type="file" accept="image/*" capture="environment" class="hidden" />
+        </div>
+
+        <!-- Interactive Cropper -->
+        <div id="cropperWrapper" class="cropper-wrapper hidden" tabindex="0">
+          <div class="cropper-toolbar">
+            <span id="cropInfo" class="crop-info">Drag to select question area</span>
+            <div class="crop-actions">
+              <button id="btnSelectAll" type="button" class="btn btn-xs btn-glass">Select All</button>
+              <button id="btnClearCrop" type="button" class="btn btn-xs btn-glass">Clear</button>
+              <button id="btnChangeImage" type="button" class="btn btn-xs btn-danger-ghost">Change Image</button>
+            </div>
+          </div>
+          <div class="canvas-stage" id="canvasStage">
+            <canvas id="cropCanvas"></canvas>
+          </div>
+        </div>
+
+        <!-- OCR Action Bar -->
+        <div class="action-bar">
+          <button id="btnRunOcr" type="button" class="btn btn-primary btn-lg full-width" disabled>
+            <span>Extract Text</span>
+          </button>
+        </div>
+
+        <!-- Extracted Question Section (below image input) -->
+        <div class="editor-section extracted-divider">
+          <div class="editor-header">
+            <label for="ocrTextEditor">Extracted text</label>
+            <div class="editor-actions">
+              <button id="btnToggleEdit" type="button" class="btn btn-xs btn-glass hidden">Edit</button>
+              <button id="btnClearText" type="button" class="btn btn-xs btn-ghost">Clear</button>
+            </div>
+          </div>
+
+          <div id="ocrPreview" class="ocr-preview markdown-body hidden"></div>
+
+          <textarea id="ocrTextEditor" class="glass-textarea" rows="5" placeholder="Extracted text"></textarea>
+
+          <!-- Length Guard -->
+          <div class="token-guard">
+            <div class="token-meta">
+              <span id="tokenCountText">0 / 1,000</span>
+              <label class="checkbox-label small">
+                <input type="checkbox" id="chkAutoKeywords" checked />
+                <span>Auto-summarize if long</span>
+              </label>
+            </div>
+            <div class="token-bar-track">
+              <div id="tokenBarFill" class="token-bar-fill" style="width: 0%"></div>
+            </div>
+
+            <div id="tokenSoftWarning" class="alert alert-warn hidden">
+              <span>Long text — keywords will be extracted first.</span>
+              <button id="btnExtractKeywords" type="button" class="btn btn-xs btn-glass">Extract Keywords</button>
+            </div>
+
+            <div id="tokenHardWarning" class="alert alert-danger hidden">
+              <span><strong>Text is too long (&gt; 1,000).</strong> Please remove extra questions or crop a smaller
+                area.</span>
+            </div>
+          </div>
+
+          <div id="keywordsBox" class="keywords-box hidden">
+            <div class="keywords-header">
+              <span>Extracted Keywords</span>
+              <button id="btnClearKeywords" type="button" class="btn btn-xs btn-ghost">Hide</button>
+            </div>
+            <div id="keywordsContent" class="keywords-content"></div>
+          </div>
+        </div>
+
+        <!-- Solve CTA -->
+        <div class="action-bar">
+          <button id="btnSolve" type="button" class="btn btn-accent btn-lg full-width">
+            <span>Solve</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- Right Column: Solution Only -->
+      <section class="glass-card panel-card solution-panel">
+        <div class="panel-header">
+          <div>
+            <h2>2. Solution</h2>
+          </div>
+          <div class="solution-header-actions">
+            <span id="quotaBadge" class="quota-badge" title="Remaining solves">20 / 20 left</span>
+            <button id="btnCopySolution" type="button" class="btn btn-xs btn-glass hidden">Copy</button>
+          </div>
+        </div>
+
+        <!-- Live Process Status -->
+        <div id="processBanner" class="process-banner idle">
+          <span class="status-dot"></span>
+          <span id="processText">Ready. Add an image and click Extract Text.</span>
+        </div>
+
+        <div id="solutionEmptyState" class="solution-empty">
+          <p class="muted">Your solution will appear here after clicking Solve.</p>
+        </div>
+
+        <div id="solutionLoading" class="solution-loading hidden" aria-live="polite">
+          <div class="spinner" aria-hidden="true"></div>
+          <p class="loading-label">Solving...</p>
+          <div class="skeleton-lines" aria-hidden="true">
+            <div class="skeleton-line w-90"></div>
+            <div class="skeleton-line w-75"></div>
+            <div class="skeleton-line w-85"></div>
+            <div class="skeleton-line w-60"></div>
+          </div>
+        </div>
+
+        <div id="solutionSection" class="solution-section hidden">
+          <div id="solutionOutput" class="solution-output markdown-body"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Webcam Modal -->
+  <div id="webcamModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="webcamTitle">
+    <div class="glass-card modal-card">
+      <div class="modal-header">
+        <h3 id="webcamTitle">Camera Capture</h3>
+        <button id="btnCloseWebcam" type="button" class="btn btn-xs btn-ghost">✕</button>
+      </div>
+      <div class="webcam-stage">
+        <video id="webcamVideo" autoplay playsinline></video>
+      </div>
+      <div class="modal-actions">
+        <button id="btnCaptureWebcam" type="button" class="btn btn-primary">Capture</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+
+</html>
