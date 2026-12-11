@@ -18,6 +18,9 @@
   let quotaState = { remaining: 20, limit: 20, resetInSeconds: 0 };
   let isExtracting = false;
   let isSolving = false;
+  let undoStack = [];
+  let redoStack = [];
+  let lastCommittedText = "";
 
   // DOM Elements
   const btnThemeToggle = $("btnThemeToggle");
@@ -44,6 +47,8 @@
 
   const ocrLoading = $("ocrLoading");
   const ocrPreview = $("ocrPreview");
+  const btnUndoText = $("btnUndoText");
+  const btnRedoText = $("btnRedoText");
   const btnToggleEdit = $("btnToggleEdit");
   const ocrTextEditor = $("ocrTextEditor");
   const btnClearText = $("btnClearText");
@@ -63,7 +68,6 @@
   const solutionLoading = $("solutionLoading");
   const solutionSection = $("solutionSection");
   const solutionOutput = $("solutionOutput");
-  const btnCopySolution = $("btnCopySolution");
 
   const webcamModal = $("webcamModal");
   const webcamVideo = $("webcamVideo");
@@ -108,12 +112,45 @@
     reader.readAsDataURL(file);
   }
 
+  function syncUndoRedoButtons() {
+    btnUndoText.disabled = undoStack.length === 0;
+    btnRedoText.disabled = redoStack.length === 0;
+  }
+
+  function recordTextChange(nextText) {
+    if (nextText === lastCommittedText) return;
+    undoStack.push(lastCommittedText);
+    if (undoStack.length > 50) undoStack.shift();
+    redoStack = [];
+    lastCommittedText = nextText;
+    syncUndoRedoButtons();
+  }
+
+  function applyTextValue(val, viewMode = null) {
+    ocrTextEditor.value = val;
+    lastCommittedText = val;
+    extractedKeywords = "";
+    keywordsBox.classList.add("hidden");
+    updateTokenGuard();
+    if (viewMode) {
+      setOcrViewMode(viewMode);
+    } else if (!ocrPreview.classList.contains("hidden")) {
+      setOcrViewMode(val.trim() ? "preview" : "edit");
+    }
+    syncUndoRedoButtons();
+  }
+
   function loadImageFromDataUrl(dataUrl) {
     const img = new Image();
     img.onload = () => {
       loadedImage = img;
       dropZone.classList.add("hidden");
       cropperWrapper.classList.remove("hidden");
+      if (ocrTextEditor.value) recordTextChange("");
+      applyTextValue("", "edit");
+      solutionSection.classList.add("hidden");
+      solutionLoading.classList.add("hidden");
+      solutionEmptyState.classList.remove("hidden");
       syncActionButtons();
       renderCanvasImage(true);
       setProcessStatus("idle", "Image loaded. Crop the question area (optional) and click Extract Text.");
@@ -628,16 +665,13 @@
       });
 
       ocrLoading.classList.add("hidden");
-      ocrTextEditor.value = res.text || "";
-      extractedKeywords = "";
-      keywordsBox.classList.add("hidden");
-      updateTokenGuard();
+      const nextText = res.text || "";
+      recordTextChange(nextText);
+      applyTextValue(nextText, nextText ? "preview" : "edit");
 
-      if (!res.text) {
-        setOcrViewMode("edit");
+      if (!nextText) {
         setProcessStatus("error", "No text detected. Try cropping a clearer region.");
       } else {
-        setOcrViewMode("preview");
         setProcessStatus("done", "Text extracted. Click Edit to modify, or click Solve.");
       }
     } catch (err) {
@@ -680,7 +714,6 @@
     // Immediately clear previous solution and show loading state
     solutionSection.classList.add("hidden");
     solutionEmptyState.classList.add("hidden");
-    btnCopySolution.classList.add("hidden");
     solutionLoading.classList.remove("hidden");
 
     try {
@@ -696,7 +729,6 @@
       if (res.quota) updateQuotaUI(res.quota);
       solutionLoading.classList.add("hidden");
       solutionSection.classList.remove("hidden");
-      btnCopySolution.classList.remove("hidden");
       setProcessStatus("done", "Solved!");
     } catch (err) {
       solutionLoading.classList.add("hidden");
@@ -717,6 +749,7 @@
     initImageInputs();
 
     ocrTextEditor.addEventListener("input", () => {
+      recordTextChange(ocrTextEditor.value);
       extractedKeywords = "";
       updateTokenGuard();
       if (ocrTextEditor.value.trim()) {
@@ -726,16 +759,26 @@
         btnToggleEdit.classList.add("hidden");
       }
     });
+    btnUndoText.addEventListener("click", () => {
+      if (!undoStack.length) return;
+      const prev = undoStack.pop();
+      redoStack.push(lastCommittedText);
+      applyTextValue(prev);
+    });
+    btnRedoText.addEventListener("click", () => {
+      if (!redoStack.length) return;
+      const next = redoStack.pop();
+      undoStack.push(lastCommittedText);
+      applyTextValue(next);
+    });
     btnToggleEdit.addEventListener("click", () => {
       const isEditing = !ocrTextEditor.classList.contains("hidden");
       setOcrViewMode(isEditing ? "preview" : "edit");
     });
     btnClearText.addEventListener("click", () => {
-      ocrTextEditor.value = "";
-      extractedKeywords = "";
-      keywordsBox.classList.add("hidden");
-      setOcrViewMode("edit");
-      updateTokenGuard();
+      if (!ocrTextEditor.value) return;
+      recordTextChange("");
+      applyTextValue("", "edit");
     });
     btnClearKeywords.addEventListener("click", () => {
       keywordsBox.classList.add("hidden");
@@ -755,17 +798,7 @@
     btnRunOcr.addEventListener("click", handleRunOcr);
     btnSolve.addEventListener("click", handleSolve);
 
-    btnCopySolution.addEventListener("click", async () => {
-      if (!lastSolutionMarkdown) return;
-      try {
-        await navigator.clipboard.writeText(lastSolutionMarkdown);
-        btnCopySolution.textContent = "Copied";
-        setTimeout(() => (btnCopySolution.textContent = "Copy"), 1800);
-      } catch {
-        setProcessStatus("error", "Could not copy to clipboard.");
-      }
-    });
-
+    syncUndoRedoButtons();
     updateTokenGuard();
     fetchQuota();
   }

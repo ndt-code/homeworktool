@@ -41,7 +41,7 @@
           </svg>
         </div>
         <div>
-          <h1>Homework Solver</h1>
+          <h1>iSearch</h1>
         </div>
       </div>
 
@@ -121,6 +121,8 @@
           <div class="editor-header">
             <label for="ocrTextEditor">Extracted text</label>
             <div class="editor-actions">
+              <button id="btnUndoText" type="button" class="btn btn-xs btn-ghost" disabled>Undo</button>
+              <button id="btnRedoText" type="button" class="btn btn-xs btn-ghost" disabled>Redo</button>
               <button id="btnToggleEdit" type="button" class="btn btn-xs btn-glass hidden">Edit</button>
               <button id="btnClearText" type="button" class="btn btn-xs btn-ghost">Clear</button>
             </div>
@@ -188,7 +190,6 @@
           </div>
           <div class="solution-header-actions">
             <span id="quotaBadge" class="quota-badge" title="Remaining solves">20 / 20 left</span>
-            <button id="btnCopySolution" type="button" class="btn btn-xs btn-glass hidden">Copy</button>
           </div>
         </div>
 
