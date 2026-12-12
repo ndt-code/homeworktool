@@ -139,12 +139,30 @@ export async function runOcr(imageBase64, mimeType = "image/png") {
     return { text, provider, model: chosen };
   }
 
-  if (["openai", "openrouter", "custom_openai"].includes(provider)) {
+  if (["openai", "grok", "groq", "mistral", "together", "fireworks", "openrouter", "ollama", "custom_openai"].includes(provider)) {
     let endpoint = "https://api.openai.com/v1/chat/completions";
     let chosen = model || "gpt-4o-mini";
-    if (provider === "openrouter") {
+    if (provider === "grok") {
+      endpoint = "https://api.x.ai/v1/chat/completions";
+      chosen = model || "grok-2-vision-1212";
+    } else if (provider === "groq") {
+      endpoint = "https://api.groq.com/openai/v1/chat/completions";
+      chosen = model || "meta-llama/llama-4-scout-17b-16e-instruct";
+    } else if (provider === "mistral") {
+      endpoint = "https://api.mistral.ai/v1/chat/completions";
+      chosen = model || "pixtral-12b-2409";
+    } else if (provider === "together") {
+      endpoint = "https://api.together.xyz/v1/chat/completions";
+      chosen = model || "meta-llama/Llama-Vision-Free";
+    } else if (provider === "fireworks") {
+      endpoint = "https://api.fireworks.ai/inference/v1/chat/completions";
+      chosen = model || "accounts/fireworks/models/llama-v3p2-11b-vision-instruct";
+    } else if (provider === "openrouter") {
       endpoint = "https://openrouter.ai/api/v1/chat/completions";
-      chosen = model || "google/gemini-2.0-flash-001";
+      chosen = model || "openai/gpt-4o-mini";
+    } else if (provider === "ollama") {
+      endpoint = "http://localhost:11434/v1/chat/completions";
+      chosen = model || "llama3.2-vision";
     } else if (provider === "custom_openai") {
       const root = (baseUrl || "https://api.openai.com/v1").replace(/\/+$/, "");
       endpoint = root.endsWith("/chat/completions") ? root : `${root}/chat/completions`;
@@ -234,15 +252,45 @@ async function callSolverLlm(systemPrompt, userPrompt, temperature = 0.1) {
     return { text, provider, model: chosen };
   }
 
-  if (["openai", "groq", "openrouter", "custom_openai"].includes(provider)) {
+  if (["openai", "deepseek", "grok", "groq", "mistral", "cerebras", "huggingface", "sambanova", "nvidia", "together", "fireworks", "openrouter", "ollama", "custom_openai"].includes(provider)) {
     let endpoint = "https://api.openai.com/v1/chat/completions";
     let chosen = model || "gpt-4o-mini";
-    if (provider === "groq") {
+    if (provider === "deepseek") {
+      endpoint = "https://api.deepseek.com/v1/chat/completions";
+      chosen = model || "deepseek-chat";
+    } else if (provider === "grok") {
+      endpoint = "https://api.x.ai/v1/chat/completions";
+      chosen = model || "grok-3-mini";
+    } else if (provider === "groq") {
       endpoint = "https://api.groq.com/openai/v1/chat/completions";
       chosen = model || "llama-3.3-70b-versatile";
+    } else if (provider === "mistral") {
+      endpoint = "https://api.mistral.ai/v1/chat/completions";
+      chosen = model || "mistral-small-latest";
+    } else if (provider === "cerebras") {
+      endpoint = "https://api.cerebras.ai/v1/chat/completions";
+      chosen = model || "llama-3.3-70b";
+    } else if (provider === "huggingface") {
+      endpoint = "https://router.huggingface.co/v1/chat/completions";
+      chosen = model || "deepseek-ai/DeepSeek-R1";
+    } else if (provider === "sambanova") {
+      endpoint = "https://api.sambanova.ai/v1/chat/completions";
+      chosen = model || "Meta-Llama-3.3-70B-Instruct";
+    } else if (provider === "nvidia") {
+      endpoint = "https://integrate.api.nvidia.com/v1/chat/completions";
+      chosen = model || "meta/llama-3.3-70b-instruct";
+    } else if (provider === "together") {
+      endpoint = "https://api.together.xyz/v1/chat/completions";
+      chosen = model || "meta-llama/Llama-3.3-70B-Instruct-Turbo";
+    } else if (provider === "fireworks") {
+      endpoint = "https://api.fireworks.ai/inference/v1/chat/completions";
+      chosen = model || "accounts/fireworks/models/llama-v3p3-70b-instruct";
     } else if (provider === "openrouter") {
       endpoint = "https://openrouter.ai/api/v1/chat/completions";
-      chosen = model || "google/gemini-2.5-flash-preview";
+      chosen = model || "openai/gpt-4o-mini";
+    } else if (provider === "ollama") {
+      endpoint = "http://localhost:11434/v1/chat/completions";
+      chosen = model || "qwen2.5:7b";
     } else if (provider === "custom_openai") {
       const root = (baseUrl || "https://api.openai.com/v1").replace(/\/+$/, "");
       endpoint = root.endsWith("/chat/completions") ? root : `${root}/chat/completions`;

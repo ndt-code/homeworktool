@@ -173,13 +173,31 @@ def run_ocr(image_base64: str, mime_type: str = "image/png") -> Dict[str, Any]:
         text = "\n".join(p.get("text", "") for p in parts if p.get("text")).strip()
         return {"text": text, "provider": provider, "model": chosen_model}
 
-    if provider in ("openai", "openrouter", "custom_openai"):
+    if provider in ("openai", "grok", "groq", "mistral", "together", "fireworks", "openrouter", "ollama", "custom_openai"):
         if provider == "openai":
             endpoint = "https://api.openai.com/v1/chat/completions"
             chosen_model = model or "gpt-4o-mini"
+        elif provider == "grok":
+            endpoint = "https://api.x.ai/v1/chat/completions"
+            chosen_model = model or "grok-2-vision-1212"
+        elif provider == "groq":
+            endpoint = "https://api.groq.com/openai/v1/chat/completions"
+            chosen_model = model or "meta-llama/llama-4-scout-17b-16e-instruct"
+        elif provider == "mistral":
+            endpoint = "https://api.mistral.ai/v1/chat/completions"
+            chosen_model = model or "pixtral-12b-2409"
+        elif provider == "together":
+            endpoint = "https://api.together.xyz/v1/chat/completions"
+            chosen_model = model or "meta-llama/Llama-Vision-Free"
+        elif provider == "fireworks":
+            endpoint = "https://api.fireworks.ai/inference/v1/chat/completions"
+            chosen_model = model or "accounts/fireworks/models/llama-v3p2-11b-vision-instruct"
         elif provider == "openrouter":
             endpoint = "https://openrouter.ai/api/v1/chat/completions"
-            chosen_model = model or "google/gemini-2.0-flash-001"
+            chosen_model = model or "openai/gpt-4o-mini"
+        elif provider == "ollama":
+            endpoint = "http://localhost:11434/v1/chat/completions"
+            chosen_model = model or "llama3.2-vision"
         else:
             root = (base_url or "https://api.openai.com/v1").rstrip("/")
             endpoint = root if root.endswith("/chat/completions") else f"{root}/chat/completions"
@@ -292,16 +310,46 @@ def _call_text_llm(
         text = "\n".join(c.get("text", "") for c in content if c.get("type") == "text").strip()
         return {"text": text, "provider": provider, "model": chosen_model}
 
-    if provider in ("openai", "groq", "openrouter", "custom_openai"):
+    if provider in ("openai", "deepseek", "grok", "groq", "mistral", "cerebras", "huggingface", "sambanova", "nvidia", "together", "fireworks", "openrouter", "ollama", "custom_openai"):
         if provider == "openai":
             endpoint = "https://api.openai.com/v1/chat/completions"
             chosen_model = model or "gpt-4o-mini"
+        elif provider == "deepseek":
+            endpoint = "https://api.deepseek.com/v1/chat/completions"
+            chosen_model = model or "deepseek-chat"
+        elif provider == "grok":
+            endpoint = "https://api.x.ai/v1/chat/completions"
+            chosen_model = model or "grok-3-mini"
         elif provider == "groq":
             endpoint = "https://api.groq.com/openai/v1/chat/completions"
             chosen_model = model or "llama-3.3-70b-versatile"
+        elif provider == "mistral":
+            endpoint = "https://api.mistral.ai/v1/chat/completions"
+            chosen_model = model or "mistral-small-latest"
+        elif provider == "cerebras":
+            endpoint = "https://api.cerebras.ai/v1/chat/completions"
+            chosen_model = model or "llama-3.3-70b"
+        elif provider == "huggingface":
+            endpoint = "https://router.huggingface.co/v1/chat/completions"
+            chosen_model = model or "deepseek-ai/DeepSeek-R1"
+        elif provider == "sambanova":
+            endpoint = "https://api.sambanova.ai/v1/chat/completions"
+            chosen_model = model or "Meta-Llama-3.3-70B-Instruct"
+        elif provider == "nvidia":
+            endpoint = "https://integrate.api.nvidia.com/v1/chat/completions"
+            chosen_model = model or "meta/llama-3.3-70b-instruct"
+        elif provider == "together":
+            endpoint = "https://api.together.xyz/v1/chat/completions"
+            chosen_model = model or "meta-llama/Llama-3.3-70B-Instruct-Turbo"
+        elif provider == "fireworks":
+            endpoint = "https://api.fireworks.ai/inference/v1/chat/completions"
+            chosen_model = model or "accounts/fireworks/models/llama-v3p3-70b-instruct"
         elif provider == "openrouter":
             endpoint = "https://openrouter.ai/api/v1/chat/completions"
-            chosen_model = model or "google/gemini-2.5-flash-preview"
+            chosen_model = model or "openai/gpt-4o-mini"
+        elif provider == "ollama":
+            endpoint = "http://localhost:11434/v1/chat/completions"
+            chosen_model = model or "qwen2.5:7b"
         else:
             root = (base_url or "https://api.openai.com/v1").rstrip("/")
             endpoint = root if root.endswith("/chat/completions") else f"{root}/chat/completions"
