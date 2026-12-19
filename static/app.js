@@ -18,6 +18,8 @@
   let quotaState = { remaining: 20, limit: 20, resetInSeconds: 0 };
   let isExtracting = false;
   let isSolving = false;
+  let ocrAbortController = null;
+  let solveAbortController = null;
   let undoStack = [];
   let redoStack = [];
   let lastCommittedText = "";
@@ -46,6 +48,7 @@
   const processText = $("processText");
 
   const ocrLoading = $("ocrLoading");
+  const btnStopOcr = $("btnStopOcr");
   const ocrPreview = $("ocrPreview");
   const btnUndoText = $("btnUndoText");
   const btnRedoText = $("btnRedoText");
@@ -66,8 +69,10 @@
   const quotaBadge = $("quotaBadge");
   const solutionEmptyState = $("solutionEmptyState");
   const solutionLoading = $("solutionLoading");
+  const btnStopSolve = $("btnStopSolve");
   const solutionSection = $("solutionSection");
   const solutionOutput = $("solutionOutput");
+  const solutionTruncatedNotice = $("solutionTruncatedNotice");
 
   const webcamModal = $("webcamModal");
   const webcamVideo = $("webcamVideo");
@@ -140,16 +145,30 @@
     syncUndoRedoButtons();
   }
 
+  function cancelActiveRequests() {
+    if (ocrAbortController) {
+      ocrAbortController.abort();
+      ocrAbortController = null;
+    }
+    if (solveAbortController) {
+      solveAbortController.abort();
+      solveAbortController = null;
+    }
+  }
+
   function loadImageFromDataUrl(dataUrl) {
     const img = new Image();
     img.onload = () => {
+      cancelActiveRequests();
       loadedImage = img;
       dropZone.classList.add("hidden");
       cropperWrapper.classList.remove("hidden");
       if (ocrTextEditor.value) recordTextChange("");
       applyTextValue("", "edit");
+      ocrLoading.classList.add("hidden");
       solutionSection.classList.add("hidden");
       solutionLoading.classList.add("hidden");
+      solutionTruncatedNotice.classList.add("hidden");
       solutionEmptyState.classList.remove("hidden");
       syncActionButtons();
       renderCanvasImage(true);
@@ -323,11 +342,16 @@
     });
 
     btnChangeImage.addEventListener("click", () => {
+      cancelActiveRequests();
       loadedImage = null;
       cropRect = null;
+      ocrLoading.classList.add("hidden");
+      solutionLoading.classList.add("hidden");
+      setOcrViewMode(ocrTextEditor.value.trim() ? "preview" : "edit");
       syncActionButtons();
       cropperWrapper.classList.add("hidden");
       dropZone.classList.remove("hidden");
+      setProcessStatus("idle", "Ready. Add an image and click Extract Text.");
       dropZone.focus();
     });
 
@@ -630,11 +654,12 @@
   // ========================
   // API Pipeline
   // ========================
-  async function postJson(url, body) {
+  async function postJson(url, body, signal) {
     const res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
+      signal,
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -649,6 +674,8 @@
       return;
     }
 
+    const controller = new AbortController();
+    ocrAbortController = controller;
     isExtracting = true;
     syncActionButtons();
     ocrPreview.classList.add("hidden");
@@ -659,11 +686,16 @@
 
     try {
       const imgData = exportCroppedBase64();
-      const res = await postJson("/api/ocr", {
-        imageBase64: imgData.base64,
-        mimeType: imgData.mimeType,
-      });
+      const res = await postJson(
+        "/api/ocr",
+        {
+          imageBase64: imgData.base64,
+          mimeType: imgData.mimeType,
+        },
+        controller.signal
+      );
 
+      if (controller.signal.aborted) return;
       ocrLoading.classList.add("hidden");
       const nextText = res.text || "";
       recordTextChange(nextText);
@@ -671,22 +703,31 @@
 
       if (!nextText) {
         setProcessStatus("error", "No text detected. Try cropping a clearer region.");
+      } else if (res.truncated) {
+        setProcessStatus("idle", "Extracted text reached length limit. Crop smaller parts for remaining questions.");
       } else {
         setProcessStatus("done", "Text extracted. Click Edit to modify, or click Solve.");
       }
     } catch (err) {
       ocrLoading.classList.add("hidden");
       setOcrViewMode(ocrTextEditor.value.trim() ? "preview" : "edit");
-      setProcessStatus("error", `OCR error: ${err.message}`);
+      if (err.name === "AbortError" || controller.signal.aborted) {
+        setProcessStatus("idle", "Extraction stopped.");
+      } else {
+        setProcessStatus("error", `OCR error: ${err.message}`);
+      }
     } finally {
-      isExtracting = false;
-      syncActionButtons();
+      if (ocrAbortController === controller) {
+        ocrAbortController = null;
+        isExtracting = false;
+        syncActionButtons();
+      }
     }
   }
 
-  async function runKeywordExtraction(text) {
+  async function runKeywordExtraction(text, signal) {
     setProcessStatus("working", "Extracting keywords from long prompt...");
-    const res = await postJson("/api/keywords", { text });
+    const res = await postJson("/api/keywords", { text }, signal);
     extractedKeywords = res.keywords || "";
     if (extractedKeywords) {
       keywordsContent.textContent = extractedKeywords;
@@ -709,34 +750,51 @@
 
     if (isExtracting || isSolving) return;
 
+    const controller = new AbortController();
+    solveAbortController = controller;
     isSolving = true;
     syncActionButtons();
     // Immediately clear previous solution and show loading state
     solutionSection.classList.add("hidden");
     solutionEmptyState.classList.add("hidden");
+    solutionTruncatedNotice.classList.add("hidden");
     solutionLoading.classList.remove("hidden");
 
     try {
       let kw = extractedKeywords;
       if (count > SOFT_TOKEN_LIMIT && chkAutoKeywords.checked && !kw) {
-        kw = await runKeywordExtraction(text);
+        kw = await runKeywordExtraction(text, controller.signal);
       }
 
+      if (controller.signal.aborted) return;
       setProcessStatus("working", "Solving problem...");
-      const res = await postJson("/api/solve", { text, keywords: kw });
+      const res = await postJson("/api/solve", { text, keywords: kw }, controller.signal);
 
+      if (controller.signal.aborted) return;
       renderSolution(res.solution || "No solution returned.");
       if (res.quota) updateQuotaUI(res.quota);
       solutionLoading.classList.add("hidden");
       solutionSection.classList.remove("hidden");
-      setProcessStatus("done", "Solved!");
+      if (res.truncated) {
+        solutionTruncatedNotice.classList.remove("hidden");
+        setProcessStatus("idle", "Reached output limit. Solve remaining questions separately.");
+      } else {
+        setProcessStatus("done", "Solved!");
+      }
     } catch (err) {
       solutionLoading.classList.add("hidden");
       solutionEmptyState.classList.remove("hidden");
-      setProcessStatus("error", `Solve error: ${err.message}`);
+      if (err.name === "AbortError" || controller.signal.aborted) {
+        setProcessStatus("idle", "Solving stopped.");
+      } else {
+        setProcessStatus("error", `Solve error: ${err.message}`);
+      }
     } finally {
-      isSolving = false;
-      updateTokenGuard();
+      if (solveAbortController === controller) {
+        solveAbortController = null;
+        isSolving = false;
+        updateTokenGuard();
+      }
     }
   }
 
@@ -797,6 +855,32 @@
 
     btnRunOcr.addEventListener("click", handleRunOcr);
     btnSolve.addEventListener("click", handleSolve);
+    btnStopOcr.addEventListener("click", () => {
+      const ctrl = ocrAbortController;
+      ocrAbortController = null;
+      isExtracting = false;
+      ocrLoading.classList.add("hidden");
+      setOcrViewMode(ocrTextEditor.value.trim() ? "preview" : "edit");
+      syncActionButtons();
+      setProcessStatus("idle", "Extraction stopped.");
+      try {
+        if (ctrl) ctrl.abort();
+      } catch {}
+    });
+    btnStopSolve.addEventListener("click", () => {
+      const ctrl = solveAbortController;
+      solveAbortController = null;
+      isSolving = false;
+      solutionLoading.classList.add("hidden");
+      if (solutionSection.classList.contains("hidden")) {
+        solutionEmptyState.classList.remove("hidden");
+      }
+      updateTokenGuard();
+      setProcessStatus("idle", "Solving stopped.");
+      try {
+        if (ctrl) ctrl.abort();
+      } catch {}
+    });
 
     syncUndoRedoButtons();
     updateTokenGuard();

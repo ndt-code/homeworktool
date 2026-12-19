@@ -53,7 +53,7 @@ export function readQuotaFromRequest(req) {
       try {
         const parsed = JSON.parse(Buffer.from(b64, "base64url").toString("utf8"));
         if (Array.isArray(parsed)) timestamps = parsed.map(Number).filter(Boolean);
-      } catch {}
+      } catch { }
     }
   }
   const now = Date.now() / 1000;
@@ -72,8 +72,8 @@ export function buildQuotaCookie(timestamps) {
   return `solver_quota=${val}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${windowSeconds}`;
 }
 
-async function fetchJsonWithRetry(url, options) {
-  const delays = [800, 1600];
+async function fetchJsonWithRetry(url, options, skipRetryOnBusy = false) {
+  const delays = skipRetryOnBusy ? [] : [800, 1600];
   let lastErr;
   for (let attempt = 0; attempt <= delays.length; attempt++) {
     try {
@@ -82,7 +82,7 @@ async function fetchJsonWithRetry(url, options) {
       let parsed = {};
       try {
         parsed = raw ? JSON.parse(raw) : {};
-      } catch {}
+      } catch { }
       if (!res.ok) {
         const detail = parsed?.error?.message || parsed?.error || parsed?.message || raw;
         lastErr = new ProviderError(`API error (${res.status}): ${detail}`, res.status);
@@ -131,12 +131,13 @@ export async function runOcr(imageBase64, mimeType = "image/png") {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: mimeType, data: imageBase64 } }] }],
-        generationConfig: { temperature: 0.1 },
+        generationConfig: { temperature: 0.1, maxOutputTokens: 2048 },
       }),
     });
-    const parts = res?.candidates?.[0]?.content?.parts || [];
+    const cand = res?.candidates?.[0] || {};
+    const parts = cand?.content?.parts || [];
     const text = parts.map((p) => p.text || "").join("\n").trim();
-    return { text, provider, model: chosen };
+    return { text, provider, model: chosen, truncated: cand?.finishReason === "MAX_TOKENS" };
   }
 
   if (["openai", "grok", "groq", "mistral", "together", "fireworks", "openrouter", "ollama", "custom_openai"].includes(provider)) {
@@ -173,11 +174,13 @@ export async function runOcr(imageBase64, mimeType = "image/png") {
       body: JSON.stringify({
         model: chosen,
         temperature: 0.1,
+        max_tokens: 2048,
         messages: [{ role: "user", content: [{ type: "text", text: prompt }, { type: "image_url", image_url: { url: `data:${mimeType};base64,${imageBase64}` } }] }],
       }),
     });
-    const text = (res?.choices?.[0]?.message?.content || "").trim();
-    return { text, provider, model: chosen };
+    const choice = res?.choices?.[0] || {};
+    const text = (choice?.message?.content || "").trim();
+    return { text, provider, model: chosen, truncated: choice?.finish_reason === "length" };
   }
 
   if (provider === "ocrspace") {
@@ -220,21 +223,26 @@ async function callSolverLlm(systemPrompt, userPrompt, temperature = 0.1) {
       const m = models[i];
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(apiKey)}`;
       try {
-        const res = await fetchJsonWithRetry(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            system_instruction: { parts: [{ text: systemPrompt }] },
-            contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-            generationConfig: { temperature },
-          }),
-        });
-        const parts = res?.candidates?.[0]?.content?.parts || [];
+        const res = await fetchJsonWithRetry(
+          url,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              system_instruction: { parts: [{ text: systemPrompt }] },
+              contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+              generationConfig: { temperature, maxOutputTokens: 4096 },
+            }),
+          },
+          i < models.length - 1
+        );
+        const cand = res?.candidates?.[0] || {};
+        const parts = cand?.content?.parts || [];
         const text = parts.map((p) => p.text || "").join("\n").trim();
-        return { text, provider, model: m };
+        return { text, provider, model: m, truncated: cand?.finishReason === "MAX_TOKENS" };
       } catch (err) {
         lastErr = err;
-        if (err instanceof ProviderError && [429, 503].includes(err.statusCode) && i < models.length - 1) continue;
+        if (err instanceof ProviderError && [404, 429, 503].includes(err.statusCode) && i < models.length - 1) continue;
         throw err;
       }
     }
@@ -249,7 +257,7 @@ async function callSolverLlm(systemPrompt, userPrompt, temperature = 0.1) {
       body: JSON.stringify({ model: chosen, max_tokens: 4096, temperature, system: systemPrompt, messages: [{ role: "user", content: userPrompt }] }),
     });
     const text = (res.content || []).filter((c) => c.type === "text").map((c) => c.text || "").join("\n").trim();
-    return { text, provider, model: chosen };
+    return { text, provider, model: chosen, truncated: res.stop_reason === "max_tokens" };
   }
 
   if (["openai", "deepseek", "grok", "groq", "mistral", "cerebras", "huggingface", "sambanova", "nvidia", "together", "fireworks", "openrouter", "ollama", "custom_openai"].includes(provider)) {
@@ -299,21 +307,47 @@ async function callSolverLlm(systemPrompt, userPrompt, temperature = 0.1) {
       model: chosen,
       messages: [{ role: "system", content: systemPrompt }, { role: "user", content: userPrompt }],
     };
-    if (!chosen.startsWith("o1") && !chosen.startsWith("o3")) payload.temperature = temperature;
+    if (!chosen.startsWith("o1") && !chosen.startsWith("o3")) {
+      payload.temperature = temperature;
+      payload.max_tokens = 4096;
+    } else {
+      payload.max_completion_tokens = 4096;
+    }
     const res = await fetchJsonWithRetry(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
       body: JSON.stringify(payload),
     });
-    const text = (res?.choices?.[0]?.message?.content || "").trim();
-    return { text, provider, model: chosen };
+    const choice = res?.choices?.[0] || {};
+    const text = (choice?.message?.content || "").trim();
+    return { text, provider, model: chosen, truncated: choice?.finish_reason === "length" };
   }
 
   throw new ProviderError(`Unsupported Solver provider: ${provider}`, 400);
 }
 
+function getMaxInputTokens() {
+  return Math.max(1, parseInt(process.env.MAX_INPUT_TOKENS || "1000", 10) || 1000);
+}
+
+function estimateTokens(text) {
+  return text ? Math.ceil(text.length / 3.8) : 0;
+}
+
+function enforceTokenLimit(text) {
+  const limit = getMaxInputTokens();
+  const count = estimateTokens(text);
+  if (count > limit) {
+    throw new ProviderError(
+      `Input text exceeds the maximum allowed limit (~${count} / ${limit} tokens). Please shorten the question.`,
+      413
+    );
+  }
+}
+
 export async function extractKeywords(text) {
   if (!text || !text.trim()) throw new ProviderError("No problem text provided for keyword extraction.", 400);
+  enforceTokenLimit(text.trim());
   const systemPrompt =
     "Trích xuất các từ khóa cốt lõi, dữ kiện đã cho và câu hỏi chính từ đề bài dài sau.\n" +
     "Giữ nguyên các con số và công thức Toán/Lý/Hóa ở dạng LaTeX ($...$). Trình bày ngắn gọn bằng tiếng Việt.";
@@ -323,11 +357,14 @@ export async function extractKeywords(text) {
 
 export async function solveProblem(text, keywords = "") {
   if (!text || !text.trim()) throw new ProviderError("Problem text is empty.", 400);
+  enforceTokenLimit(text.trim());
   const systemPrompt =
-    "Bạn là gia sư AI giải bài tập có độ chính xác cao và trình bày ngắn gọn.\n" +
+    "Bạn là gia sư AI giải bài tập có độ chính xác cao và trình bày súc tích.\n" +
     "Quy tắc:\n" +
     "- Kiểm tra kỹ phép tính, công thức, đơn vị và điều kiện bài toán trước khi kết luận.\n" +
     "- Trả lời hoàn toàn bằng tiếng Việt, đủ ý và dễ hiểu, không dài dòng.\n" +
+    "- Nếu đề có nhiều câu/ý (a, b, c...), trình bày gọn từng ý để tránh bị cắt ngang.\n" +
+    "- Nếu đề chỉ có 1 câu dài, giải trọn vẹn và rõ ràng từng bước.\n" +
     "- KHÔNG ghi tên môn học hay dòng nhận diện môn học trong phần trả lời; đi thẳng vào lời giải.\n" +
     "- Chỉ dùng LaTeX ($...$ inline, $$...$$ block) cho công thức Toán/Lý/Hóa thực sự, viết đúng cú pháp KaTeX.\n" +
     "- Kết thúc bằng dòng in đậm **Đáp án:** (kèm chữ cái A/B/C/D nếu là trắc nghiệm).";
@@ -336,5 +373,5 @@ export async function solveProblem(text, keywords = "") {
       ? `Từ khóa & tóm tắt dữ kiện:\n${keywords.trim()}\n\nĐề bài:\n${text.strip ? text.strip() : text.trim()}`
       : `Hãy giải bài tập sau:\n\n${text.trim()}`;
   const res = await callSolverLlm(systemPrompt, userPrompt, 0.1);
-  return { solution: res.text, provider: res.provider, model: res.model };
+  return { solution: res.text, provider: res.provider, model: res.model, truncated: Boolean(res.truncated) };
 }

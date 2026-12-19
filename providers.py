@@ -5,6 +5,7 @@ Configuration & API keys are loaded from .env on the backend.
 """
 
 import json
+import math
 import os
 import ssl
 import time
@@ -27,6 +28,7 @@ def _http_json(
     headers: Optional[Dict[str, str]] = None,
     method: str = "POST",
     timeout: int = 90,
+    skip_retry_on_busy: bool = False,
 ) -> Dict[str, Any]:
     req_headers = {"Content-Type": "application/json", "User-Agent": "ImageSearchSolver/1.0"}
     if headers:
@@ -35,8 +37,8 @@ def _http_json(
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     ctx = ssl.create_default_context()
 
-    # Retry transient 429 / 502 / 503 / 504 errors automatically
-    retry_delays = (0.8, 1.6)
+    # Skip retry when a fallback model is waiting right behind
+    retry_delays = () if skip_retry_on_busy else (0.8, 1.6)
     last_error: Optional[ProviderError] = None
 
     for attempt in range(len(retry_delays) + 1):
@@ -163,15 +165,17 @@ def run_ocr(image_base64: str, mime_type: str = "image/png") -> Dict[str, Any]:
                     ]
                 }
             ],
-            "generationConfig": {"temperature": 0.1},
+            "generationConfig": {"temperature": 0.1, "maxOutputTokens": 2048},
         }
         res = _http_json(url, payload)
         candidates = res.get("candidates") or []
         if not candidates:
             raise ProviderError("Gemini OCR returned no candidates.", 502)
-        parts = candidates[0].get("content", {}).get("parts", [])
+        cand = candidates[0]
+        parts = cand.get("content", {}).get("parts", [])
         text = "\n".join(p.get("text", "") for p in parts if p.get("text")).strip()
-        return {"text": text, "provider": provider, "model": chosen_model}
+        truncated = cand.get("finishReason") == "MAX_TOKENS"
+        return {"text": text, "provider": provider, "model": chosen_model, "truncated": truncated}
 
     if provider in ("openai", "grok", "groq", "mistral", "together", "fireworks", "openrouter", "ollama", "custom_openai"):
         if provider == "openai":
@@ -207,6 +211,7 @@ def run_ocr(image_base64: str, mime_type: str = "image/png") -> Dict[str, Any]:
         payload = {
             "model": chosen_model,
             "temperature": 0.1,
+            "max_tokens": 2048,
             "messages": [
                 {
                     "role": "user",
@@ -270,7 +275,7 @@ def _call_text_llm(
         payload = {
             "system_instruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-            "generationConfig": {"temperature": temperature},
+            "generationConfig": {"temperature": temperature, "maxOutputTokens": 4096},
         }
         last_err: Optional[ProviderError] = None
         for idx, m in enumerate(models_to_try):
@@ -279,16 +284,17 @@ def _call_text_llm(
                 f"{urllib.parse.quote(m)}:generateContent?key={urllib.parse.quote(api_key)}"
             )
             try:
-                res = _http_json(url, payload)
+                res = _http_json(url, payload, skip_retry_on_busy=(idx < len(models_to_try) - 1))
                 candidates = res.get("candidates") or []
                 if not candidates:
                     raise ProviderError("Gemini Solver returned no candidates.", 502)
                 parts = candidates[0].get("content", {}).get("parts", [])
                 text = "\n".join(p.get("text", "") for p in parts if p.get("text")).strip()
-                return {"text": text, "provider": provider, "model": m}
+                truncated = candidates[0].get("finishReason") == "MAX_TOKENS"
+                return {"text": text, "provider": provider, "model": m, "truncated": truncated}
             except ProviderError as e:
                 last_err = e
-                if e.status_code in (429, 503) and idx < len(models_to_try) - 1:
+                if e.status_code in (404, 429, 503) and idx < len(models_to_try) - 1:
                     continue
                 raise
         assert last_err is not None
@@ -308,7 +314,8 @@ def _call_text_llm(
         res = _http_json(url, payload, headers=headers)
         content = res.get("content") or []
         text = "\n".join(c.get("text", "") for c in content if c.get("type") == "text").strip()
-        return {"text": text, "provider": provider, "model": chosen_model}
+        truncated = res.get("stop_reason") == "max_tokens"
+        return {"text": text, "provider": provider, "model": chosen_model, "truncated": truncated}
 
     if provider in ("openai", "deepseek", "grok", "groq", "mistral", "cerebras", "huggingface", "sambanova", "nvidia", "together", "fireworks", "openrouter", "ollama", "custom_openai"):
         if provider == "openai":
@@ -364,20 +371,46 @@ def _call_text_llm(
         }
         if not chosen_model.startswith(("o1", "o3")):
             payload["temperature"] = temperature
+            payload["max_tokens"] = 4096
+        else:
+            payload["max_completion_tokens"] = 4096
 
         res = _http_json(endpoint, payload, headers={"Authorization": f"Bearer {api_key}"})
         choices = res.get("choices") or []
         if not choices:
             raise ProviderError("Solver API returned no choices.", 502)
         text = (choices[0].get("message", {}).get("content") or "").strip()
-        return {"text": text, "provider": provider, "model": chosen_model}
+        truncated = choices[0].get("finish_reason") == "length"
+        return {"text": text, "provider": provider, "model": chosen_model, "truncated": truncated}
 
     raise ProviderError(f"Unsupported Solver provider: {provider}", 400)
+
+
+def _get_max_input_tokens() -> int:
+    try:
+        return max(1, int(os.environ.get("MAX_INPUT_TOKENS", "1000") or "1000"))
+    except ValueError:
+        return 1000
+
+
+def _estimate_tokens(text: str) -> int:
+    return math.ceil(len(text) / 3.8) if text else 0
+
+
+def _enforce_token_limit(text: str) -> None:
+    limit = _get_max_input_tokens()
+    count = _estimate_tokens(text)
+    if count > limit:
+        raise ProviderError(
+            f"Input text exceeds the maximum allowed limit (~{count} / {limit} tokens). Please shorten the question.",
+            413,
+        )
 
 
 def extract_keywords(text: str) -> Dict[str, Any]:
     if not text or not text.strip():
         raise ProviderError("No problem text provided for keyword extraction.", 400)
+    _enforce_token_limit(text.strip())
 
     system_prompt = (
         "Trích xuất các từ khóa cốt lõi, dữ kiện đã cho và câu hỏi chính từ đề bài dài sau.\n"
@@ -396,12 +429,15 @@ def extract_keywords(text: str) -> Dict[str, Any]:
 def solve_problem(text: str, keywords: str = "") -> Dict[str, Any]:
     if not text or not text.strip():
         raise ProviderError("Problem text is empty. Please scan an image or enter a question.", 400)
+    _enforce_token_limit(text.strip())
 
     system_prompt = (
-        "Bạn là gia sư AI giải bài tập có độ chính xác cao và trình bày ngắn gọn.\n"
+        "Bạn là gia sư AI giải bài tập có độ chính xác cao và trình bày súc tích.\n"
         "Quy tắc:\n"
         "- Kiểm tra kỹ phép tính, công thức, đơn vị và điều kiện bài toán trước khi kết luận.\n"
         "- Trả lời hoàn toàn bằng tiếng Việt, đủ ý và dễ hiểu, không dài dòng.\n"
+        "- Nếu đề có nhiều câu/ý (a, b, c...), trình bày gọn từng ý để tránh bị cắt ngang.\n"
+        "- Nếu đề chỉ có 1 câu dài, giải trọn vẹn và rõ ràng từng bước.\n"
         "- KHÔNG ghi tên môn học hay dòng nhận diện môn học trong phần trả lời; đi thẳng vào lời giải.\n"
         "- Chỉ dùng LaTeX ($...$ inline, $$...$$ block) cho công thức Toán/Lý/Hóa thực sự, viết đúng cú pháp KaTeX.\n"
         "- Kết thúc bằng dòng in đậm **Đáp án:** (kèm chữ cái A/B/C/D nếu là trắc nghiệm)."
@@ -420,4 +456,5 @@ def solve_problem(text: str, keywords: str = "") -> Dict[str, Any]:
         "solution": result["text"],
         "provider": result["provider"],
         "model": result["model"],
+        "truncated": bool(result.get("truncated", False)),
     }

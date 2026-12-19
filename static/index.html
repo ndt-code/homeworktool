@@ -135,6 +135,7 @@
               <div class="skeleton-line w-85"></div>
               <div class="skeleton-line w-60"></div>
             </div>
+            <button id="btnStopOcr" type="button" class="btn btn-xs btn-danger-ghost">Stop</button>
           </div>
 
           <div id="ocrPreview" class="ocr-preview markdown-body hidden"></div>
@@ -212,10 +213,14 @@
             <div class="skeleton-line w-85"></div>
             <div class="skeleton-line w-60"></div>
           </div>
+          <button id="btnStopSolve" type="button" class="btn btn-xs btn-danger-ghost">Stop</button>
         </div>
 
         <div id="solutionSection" class="solution-section hidden">
           <div id="solutionOutput" class="solution-output markdown-body"></div>
+          <div id="solutionTruncatedNotice" class="alert alert-warn hidden">
+            <span>Output reached the max length limit. Please crop or solve the remaining parts separately.</span>
+          </div>
         </div>
       </section>
     </main>
@@ -237,7 +242,7 @@
     </div>
   </div>
 
-  <script src="/app.js"></script>
+  <script src="/app.js?v=2"></script>
 </body>
 
 </html>
