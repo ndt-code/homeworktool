@@ -16,7 +16,7 @@
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/marked@14.1.3/marked.min.js"></script>
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/styles.css?v=20261220c" />
 </head>
 
 <body>
@@ -46,6 +46,16 @@
       </div>
 
       <div class="nav-actions">
+        <button id="btnOpenHistory" type="button" class="btn btn-glass" title="Solve History">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+            <path d="M3 3v5h5" />
+            <path d="M12 7v5l4 2" />
+          </svg>
+          <span>History</span>
+          <span id="historyCountBadge" class="nav-btn-badge hidden">0</span>
+        </button>
         <button id="btnThemeToggle" class="btn btn-icon theme-toggle" type="button" title="Toggle Dark / Light mode"
           aria-label="Toggle Dark / Light mode">
           <svg class="theme-svg sun-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -226,6 +236,20 @@
     </main>
   </div>
 
+  <!-- History Modal -->
+  <div id="historyModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="historyTitle">
+    <div class="glass-card modal-card history-modal-card">
+      <div class="modal-header">
+        <h3 id="historyTitle">Solve History</h3>
+        <div class="history-header-actions">
+          <button id="btnClearHistory" type="button" class="btn btn-xs btn-danger-ghost">Clear All</button>
+          <button id="btnCloseHistory" type="button" class="btn btn-xs btn-ghost">✕</button>
+        </div>
+      </div>
+      <div id="historyList" class="history-list"></div>
+    </div>
+  </div>
+
   <!-- Webcam Modal -->
   <div id="webcamModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="webcamTitle">
     <div class="glass-card modal-card">
@@ -242,7 +266,7 @@
     </div>
   </div>
 
-  <script src="/app.js?v=2"></script>
+  <script src="/app.js?v=20261220c"></script>
 </body>
 
 </html>

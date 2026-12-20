@@ -4,11 +4,17 @@
   const SOFT_TOKEN_LIMIT = 600;
   const HARD_TOKEN_LIMIT = 1000;
   const THEME_KEY = "imagesearch_solver_theme";
+  const SESSION_KEY = "isearch_netlify_session_v1";
+  const HISTORY_KEY = "isearch_netlify_history_v1";
+  const MAX_HISTORY_ITEMS = 25;
 
   const $ = (id) => document.getElementById(id);
 
   // State
   let loadedImage = null;
+  let loadedImageDataUrl = "";
+  let lastSolutionTruncated = false;
+  let currentHistoryId = null;
   let imageScale = 1;
   let cropRect = null;
   let dragState = null;
@@ -78,6 +84,284 @@
   const webcamVideo = $("webcamVideo");
   const btnCloseWebcam = $("btnCloseWebcam");
   const btnCaptureWebcam = $("btnCaptureWebcam");
+
+  const btnOpenHistory = $("btnOpenHistory");
+  const historyCountBadge = $("historyCountBadge");
+  const historyModal = $("historyModal");
+  const historyList = $("historyList");
+  const btnCloseHistory = $("btnCloseHistory");
+  const btnClearHistory = $("btnClearHistory");
+
+  // ========================
+  // Persistence & History
+  // ========================
+  function compressImageForStorage(img, maxWidth = 960, quality = 0.72) {
+    try {
+      const ratio = img.naturalWidth > maxWidth ? maxWidth / img.naturalWidth : 1;
+      const w = Math.max(1, Math.round(img.naturalWidth * ratio));
+      const h = Math.max(1, Math.round(img.naturalHeight * ratio));
+      const c = document.createElement("canvas");
+      c.width = w;
+      c.height = h;
+      const cctx = c.getContext("2d");
+      cctx.fillStyle = "#ffffff";
+      cctx.fillRect(0, 0, w, h);
+      cctx.drawImage(img, 0, 0, w, h);
+      return c.toDataURL("image/jpeg", quality);
+    } catch {
+      return "";
+    }
+  }
+
+  function safeSetStorage(key, value) {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function loadHistory() {
+    try {
+      const raw = localStorage.getItem(HISTORY_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function saveHistory(items) {
+    const trimmed = items.slice(0, MAX_HISTORY_ITEMS);
+    while (trimmed.length >= 0) {
+      if (safeSetStorage(HISTORY_KEY, trimmed)) break;
+      if (trimmed.length === 0) break;
+      trimmed.pop();
+    }
+    updateHistoryBadge(trimmed.length);
+  }
+
+  function updateHistoryBadge(count) {
+    if (!historyCountBadge) return;
+    if (count > 0) {
+      historyCountBadge.textContent = String(count);
+      historyCountBadge.classList.remove("hidden");
+    } else {
+      historyCountBadge.classList.add("hidden");
+    }
+  }
+
+  function createHistoryEntry(entry) {
+    const items = loadHistory();
+    const id = `h_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    items.unshift({
+      id,
+      timestamp: Date.now(),
+      imageDataUrl: entry.imageDataUrl || "",
+      ocrText: entry.ocrText || "",
+      keywords: entry.keywords || "",
+      solution: entry.solution || "",
+      truncated: Boolean(entry.truncated),
+    });
+    saveHistory(items);
+    return id;
+  }
+
+  function updateHistoryEntry(id, patch) {
+    if (!id) return createHistoryEntry(patch);
+    const items = loadHistory();
+    const idx = items.findIndex((x) => x.id === id);
+    if (idx === -1) return createHistoryEntry(patch);
+    const updated = {
+      ...items[idx],
+      ...patch,
+      timestamp: Date.now(),
+    };
+    items.splice(idx, 1);
+    items.unshift(updated);
+    saveHistory(items);
+    return id;
+  }
+
+  function clearSolutionUI() {
+    lastSolutionMarkdown = "";
+    lastSolutionTruncated = false;
+    solutionSection.classList.add("hidden");
+    solutionLoading.classList.add("hidden");
+    solutionTruncatedNotice.classList.add("hidden");
+    solutionEmptyState.classList.remove("hidden");
+  }
+
+  function loadImageSilent(dataUrl, onDone) {
+    if (!dataUrl) {
+      loadedImage = null;
+      loadedImageDataUrl = "";
+      cropRect = null;
+      cropperWrapper.classList.add("hidden");
+      dropZone.classList.remove("hidden");
+      if (onDone) onDone();
+      return;
+    }
+    const img = new Image();
+    img.onload = () => {
+      loadedImage = img;
+      loadedImageDataUrl = dataUrl;
+      dropZone.classList.add("hidden");
+      cropperWrapper.classList.remove("hidden");
+      renderCanvasImage(true);
+      if (onDone) onDone();
+    };
+    img.onerror = () => {
+      loadedImage = null;
+      loadedImageDataUrl = "";
+      cropperWrapper.classList.add("hidden");
+      dropZone.classList.remove("hidden");
+      if (onDone) onDone();
+    };
+    img.src = dataUrl;
+  }
+
+  function restoreWorkspaceState(data, statusMsg = null) {
+    if (!data) return;
+    currentHistoryId = data.historyId || data.id || null;
+    lastSolutionMarkdown = data.solution || "";
+    lastSolutionTruncated = Boolean(data.truncated);
+    extractedKeywords = data.keywords || "";
+
+    if (extractedKeywords) {
+      keywordsContent.textContent = extractedKeywords;
+      keywordsBox.classList.remove("hidden");
+    } else {
+      keywordsBox.classList.add("hidden");
+    }
+
+    const ocrVal = data.ocrText || "";
+    ocrTextEditor.value = ocrVal;
+    lastCommittedText = ocrVal;
+    undoStack = [];
+    redoStack = [];
+    syncUndoRedoButtons();
+    updateTokenGuard();
+    setOcrViewMode(ocrVal.trim() ? "preview" : "edit");
+
+    if (lastSolutionMarkdown) {
+      renderSolution(lastSolutionMarkdown);
+      solutionEmptyState.classList.add("hidden");
+      solutionLoading.classList.add("hidden");
+      solutionSection.classList.remove("hidden");
+      solutionTruncatedNotice.classList.toggle("hidden", !lastSolutionTruncated);
+    } else {
+      solutionSection.classList.add("hidden");
+      solutionLoading.classList.add("hidden");
+      solutionTruncatedNotice.classList.add("hidden");
+      solutionEmptyState.classList.remove("hidden");
+    }
+
+    if (statusMsg) {
+      setProcessStatus("done", statusMsg);
+    } else if (data.statusText) {
+      setProcessStatus(data.statusState || "idle", data.statusText);
+    }
+
+    loadImageSilent(data.imageDataUrl || "", () => {
+      syncActionButtons();
+    });
+  }
+
+  function formatHistoryTime(ts) {
+    try {
+      return new Date(ts).toLocaleString("en-GB", {
+        day: "2-digit",
+        month: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+    } catch {
+      return "";
+    }
+  }
+
+  function renderHistoryList() {
+    const items = loadHistory();
+    updateHistoryBadge(items.length);
+    historyList.innerHTML = "";
+
+    if (items.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "history-empty";
+      empty.textContent = "No solved problems yet.";
+      historyList.appendChild(empty);
+      return;
+    }
+
+    items.forEach((item) => {
+      const row = document.createElement("div");
+      row.className = "history-item";
+
+      if (item.imageDataUrl) {
+        const img = document.createElement("img");
+        img.className = "history-thumb";
+        img.src = item.imageDataUrl;
+        img.alt = "Question preview";
+        row.appendChild(img);
+      } else {
+        const ph = document.createElement("div");
+        ph.className = "history-thumb-placeholder";
+        ph.textContent = "Text";
+        row.appendChild(ph);
+      }
+
+      const info = document.createElement("div");
+      info.className = "history-info";
+      const title = document.createElement("div");
+      title.className = "history-title";
+      const previewSource = (item.ocrText || "Untitled problem").replace(/\r?\n+/g, " ").trim().slice(0, 180);
+      title.textContent = previewSource;
+      if (window.renderMathInElement) {
+        try {
+          window.renderMathInElement(title, {
+            delimiters: [
+              { left: "$$", right: "$$", display: false },
+              { left: "$", right: "$", display: false },
+              { left: "\\[", right: "\\]", display: false },
+              { left: "\\(", right: "\\)", display: false },
+            ],
+            throwOnError: false,
+            strict: false,
+          });
+        } catch {}
+      }
+      const meta = document.createElement("div");
+      meta.className = "history-meta";
+      const statusTag = item.solution ? "Solved" : "OCR only";
+      meta.textContent = [formatHistoryTime(item.timestamp), statusTag].filter(Boolean).join(" • ");
+      info.appendChild(title);
+      info.appendChild(meta);
+      row.appendChild(info);
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn btn-xs btn-danger-ghost history-delete";
+      delBtn.textContent = "Delete";
+      delBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const next = loadHistory().filter((x) => x.id !== item.id);
+        if (currentHistoryId === item.id) currentHistoryId = null;
+        saveHistory(next);
+        renderHistoryList();
+      });
+      row.appendChild(delBtn);
+
+      row.addEventListener("click", () => {
+        cancelActiveRequests();
+        restoreWorkspaceState(item, "Loaded from history.");
+        historyModal.classList.add("hidden");
+      });
+
+      historyList.appendChild(row);
+    });
+  }
 
   // ========================
   // Theme Management
@@ -161,15 +445,14 @@
     img.onload = () => {
       cancelActiveRequests();
       loadedImage = img;
+      loadedImageDataUrl = compressImageForStorage(img) || dataUrl;
+      currentHistoryId = null;
       dropZone.classList.add("hidden");
       cropperWrapper.classList.remove("hidden");
       if (ocrTextEditor.value) recordTextChange("");
       applyTextValue("", "edit");
       ocrLoading.classList.add("hidden");
-      solutionSection.classList.add("hidden");
-      solutionLoading.classList.add("hidden");
-      solutionTruncatedNotice.classList.add("hidden");
-      solutionEmptyState.classList.remove("hidden");
+      clearSolutionUI();
       syncActionButtons();
       renderCanvasImage(true);
       setProcessStatus("idle", "Image loaded. Crop the question area (optional) and click Extract Text.");
@@ -344,10 +627,13 @@
     btnChangeImage.addEventListener("click", () => {
       cancelActiveRequests();
       loadedImage = null;
+      loadedImageDataUrl = "";
       cropRect = null;
+      currentHistoryId = null;
       ocrLoading.classList.add("hidden");
-      solutionLoading.classList.add("hidden");
-      setOcrViewMode(ocrTextEditor.value.trim() ? "preview" : "edit");
+      if (ocrTextEditor.value) recordTextChange("");
+      applyTextValue("", "edit");
+      clearSolutionUI();
       syncActionButtons();
       cropperWrapper.classList.add("hidden");
       dropZone.classList.remove("hidden");
@@ -682,6 +968,7 @@
     ocrTextEditor.classList.add("hidden");
     btnToggleEdit.classList.add("hidden");
     ocrLoading.classList.remove("hidden");
+    clearSolutionUI();
     setProcessStatus("working", "Cropping selection and extracting text...");
 
     try {
@@ -702,11 +989,21 @@
       applyTextValue(nextText, nextText ? "preview" : "edit");
 
       if (!nextText) {
+        currentHistoryId = null;
         setProcessStatus("error", "No text detected. Try cropping a clearer region.");
-      } else if (res.truncated) {
-        setProcessStatus("idle", "Extracted text reached length limit. Crop smaller parts for remaining questions.");
       } else {
-        setProcessStatus("done", "Text extracted. Click Edit to modify, or click Solve.");
+        currentHistoryId = createHistoryEntry({
+          imageDataUrl: loadedImageDataUrl,
+          ocrText: nextText,
+          keywords: "",
+          solution: "",
+          truncated: false,
+        });
+        if (res.truncated) {
+          setProcessStatus("idle", "Extracted text reached length limit. Crop smaller parts for remaining questions.");
+        } else {
+          setProcessStatus("done", "Text extracted. Click Edit to modify, or click Solve.");
+        }
       }
     } catch (err) {
       ocrLoading.classList.add("hidden");
@@ -771,6 +1068,7 @@
       const res = await postJson("/api/solve", { text, keywords: kw }, controller.signal);
 
       if (controller.signal.aborted) return;
+      lastSolutionTruncated = Boolean(res.truncated);
       renderSolution(res.solution || "No solution returned.");
       if (res.quota) updateQuotaUI(res.quota);
       solutionLoading.classList.add("hidden");
@@ -780,6 +1078,15 @@
         setProcessStatus("idle", "Reached output limit. Solve remaining questions separately.");
       } else {
         setProcessStatus("done", "Solved!");
+      }
+      if (res.solution) {
+        currentHistoryId = updateHistoryEntry(currentHistoryId, {
+          imageDataUrl: loadedImageDataUrl,
+          ocrText: text,
+          keywords: kw,
+          solution: res.solution,
+          truncated: Boolean(res.truncated),
+        });
       }
     } catch (err) {
       solutionLoading.classList.add("hidden");
@@ -882,8 +1189,25 @@
       } catch {}
     });
 
+    btnOpenHistory.addEventListener("click", () => {
+      renderHistoryList();
+      historyModal.classList.remove("hidden");
+    });
+    btnCloseHistory.addEventListener("click", () => {
+      historyModal.classList.add("hidden");
+    });
+    historyModal.addEventListener("click", (e) => {
+      if (e.target === historyModal) historyModal.classList.add("hidden");
+    });
+    btnClearHistory.addEventListener("click", () => {
+      currentHistoryId = null;
+      saveHistory([]);
+      renderHistoryList();
+    });
+
     syncUndoRedoButtons();
     updateTokenGuard();
+    updateHistoryBadge(loadHistory().length);
     fetchQuota();
   }
 
