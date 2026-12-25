@@ -12,11 +12,17 @@
   <link
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
-  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
-  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
-  <script defer src="https://cdn.jsdelivr.net/npm/marked@14.1.3/marked.min.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=20261220c" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css"
+    integrity="sha384-WwGtaC6ywCHxA5cstpj/3+xIZvTez8dq2IcBQaXRkenHZ7FVVq1ZROtURwfbtTlG" crossorigin="anonymous" />
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.js"
+    integrity="sha384-a1WQdjRj162i159OYq041X6I4K8NenkrI09LlPmiHg0YOb7CR+wJOraXwK9abpnE" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/contrib/mhchem.min.js"
+    integrity="sha384-fB8BH//9nBzROkMUsu/Dr35jWHIbnKesUo9rW0hfEgw8mZGnkAyBAjKX9F98OVuo" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/marked@14.1.3/marked.min.js"
+    integrity="sha384-k8o8HikHweyzW55Wd3wl18ovJj6vHVYNQeQbeSM0fxx+0WiH4TcccOG9uz8Xd2JR" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/dompurify@3.5.2/dist/purify.min.js"
+    integrity="sha384-Zde7GXYEqivtf6MDEdlJYlSvFw8HvMuFNe97MxA/ZaALvsMNSB/+vUheqcIZyTlL" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="/styles.css?v=20261226" />
 </head>
 
 <body>
@@ -53,7 +59,7 @@
             <path d="M3 3v5h5" />
             <path d="M12 7v5l4 2" />
           </svg>
-          <span>History</span>
+          <span class="btn-label">History</span>
           <span id="historyCountBadge" class="nav-btn-badge hidden">0</span>
         </button>
         <button id="btnThemeToggle" class="btn btn-icon theme-toggle" type="button" title="Toggle Dark / Light mode"
@@ -107,10 +113,12 @@
         <!-- Interactive Cropper -->
         <div id="cropperWrapper" class="cropper-wrapper hidden" tabindex="0">
           <div class="cropper-toolbar">
-            <span id="cropInfo" class="crop-info">Drag to select question area</span>
             <div class="crop-actions">
-              <button id="btnSelectAll" type="button" class="btn btn-xs btn-glass">Select All</button>
-              <button id="btnClearCrop" type="button" class="btn btn-xs btn-glass">Clear</button>
+              <label class="checkbox-label small" title="Evens out shadows, dim light and mild glare before OCR">
+                <input type="checkbox" id="chkEnhance" class="switch" />
+                <span>Enhance</span>
+              </label>
+              <button id="btnClearCrop" type="button" class="btn btn-xs btn-glass" title="Remove the crop and use the whole image">Clear</button>
               <button id="btnChangeImage" type="button" class="btn btn-xs btn-danger-ghost">Change Image</button>
             </div>
           </div>
@@ -141,6 +149,7 @@
           <div id="ocrLoading" class="ocr-loading hidden" aria-live="polite">
             <div class="spinner small" aria-hidden="true"></div>
             <p class="loading-label">Extracting text...</p>
+            <p class="thinking-text hidden"></p>
             <div class="skeleton-lines" aria-hidden="true">
               <div class="skeleton-line w-85"></div>
               <div class="skeleton-line w-60"></div>
@@ -149,6 +158,7 @@
           </div>
 
           <div id="ocrPreview" class="ocr-preview markdown-body hidden"></div>
+          <div id="unsurePanel" class="unsure-panel hidden"></div>
 
           <textarea id="ocrTextEditor" class="glass-textarea" rows="5" placeholder="Extracted text"></textarea>
 
@@ -157,7 +167,7 @@
             <div class="token-meta">
               <span id="tokenCountText">0 / 1,000</span>
               <label class="checkbox-label small">
-                <input type="checkbox" id="chkAutoKeywords" checked />
+                <input type="checkbox" id="chkAutoKeywords" class="switch" checked />
                 <span>Auto-summarize if long</span>
               </label>
             </div>
@@ -184,6 +194,11 @@
             <div id="keywordsContent" class="keywords-content"></div>
           </div>
         </div>
+
+        <label class="checkbox-label small" title="Lets the solver see figures, graphs and symbols that text cannot carry">
+          <input type="checkbox" id="chkSendImage" class="switch" />
+          <span>Send the image to the solver too</span>
+        </label>
 
         <!-- Solve CTA -->
         <div class="action-bar">
@@ -217,6 +232,7 @@
         <div id="solutionLoading" class="solution-loading hidden" aria-live="polite">
           <div class="spinner" aria-hidden="true"></div>
           <p class="loading-label">Solving...</p>
+          <p class="thinking-text hidden"></p>
           <div class="skeleton-lines" aria-hidden="true">
             <div class="skeleton-line w-90"></div>
             <div class="skeleton-line w-75"></div>
@@ -266,7 +282,10 @@
     </div>
   </div>
 
-  <script src="/app.js?v=20261220c"></script>
+  <script src="/image.js?v=20261226"></script>
+  <script src="/render.js?v=20261226"></script>
+  <script src="/stream.js?v=20261226"></script>
+  <script src="/app.js?v=20261226"></script>
 </body>
 
 </html>

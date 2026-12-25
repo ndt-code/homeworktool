@@ -106,38 +106,138 @@ async function fetchJsonWithRetry(url, options, skipRetryOnBusy = false) {
   throw lastErr;
 }
 
-export async function runOcr(imageBase64, mimeType = "image/png") {
-  const provider = (process.env.OCR_PROVIDER || "gemini").trim().toLowerCase();
-  const apiKey = (process.env.OCR_API_KEY || "").trim();
-  const model = (process.env.OCR_MODEL || "gemini-3.5-flash-lite").trim();
-  const baseUrl = (process.env.OCR_BASE_URL || "").trim();
+const OCR_MAX_OUTPUT_TOKENS = 8192;
 
-  if (!apiKey) throw new ProviderError("OCR_API_KEY is not configured in environment variables.", 500);
+function outputLimit(provider, wanted, model = "") {
+  if (provider === "openrouter" && !/:free$|^openrouter\/free$/.test(model)) return Math.min(wanted, 12000);
+  if (["groq", "cloudflare", "custom_openai"].includes(provider)) return Math.min(wanted, 4096);
+  return wanted;
+}
+
+function stripThinking(text) {
+  return String(text || "").replace(/<think>[\s\S]*?(<\/think>|$)/g, "").trim();
+}
+
+function repairLineBreaks(text) {
+  return text.replace(/(\\begin\{(cases|aligned|array|[bpvBV]?matrix)\})([\s\S]*?)(\\end\{\2\})/g, (all, open, _name, body, close) =>
+    /\\\\|\\cr\b/.test(body) ? all : open + body.replace(/(?<![,;\\\s])\s*\\\s+(?=\S)/g, " \\\\ ") + close
+  );
+}
+
+const UNSURE_RE = /^[ \t*`#]*<<<\s*UNSURE\s*>>>.*$/im;
+
+function splitUnsure(raw) {
+  const match = UNSURE_RE.exec(raw);
+  if (!match) return { text: raw, unsure: [] };
+  const text = raw.slice(0, match.index).trim();
+  const unsure = [];
+  for (const line of raw.slice(match.index + match[0].length).split("\n")) {
+    if (!line.includes("|||")) continue;
+    const [part, alt] = line.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, "").split("|||").map((x) => x.replace(/`/g, "").trim());
+    const at = text.indexOf(part);
+    if (at < 0 || at !== text.lastIndexOf(part)) continue;
+    if (!part || part === alt || part.length > 120 || unsure.some((u) => u.part === part)) continue;
+    unsure.push({ part, alt: alt || "" });
+  }
+  return { text, unsure: unsure.slice(0, 5) };
+}
+
+function readOcrAnswer(raw) {
+  const cleaned = stripThinking(raw);
+  const blocks = cleaned.split(/<ocr>/i).slice(1);
+  const block = blocks.findLast((b) => b.replace(/<\/ocr>/i, "").trim());
+  let body = block !== undefined ? block.replace(/<\/ocr>/i, "").trim() : cleaned.split(/^[ \t*#]*(?:final )?transcription[ \t*]*:[ \t*]*$/im).pop();
+  body = body.trim().replace(/^```(?:latex|markdown|md|text)?\n([\s\S]*)\n```$/, "$1");
+  return splitUnsure(repairLineBreaks(body).trim());
+}
+
+function geminiModelsChain(primary, extraFallback = "") {
+  const chain = [primary];
+  for (const m of [extraFallback, "gemini-3.5-flash-lite", "gemini-2.5-flash"]) {
+    if (m && !chain.includes(m)) chain.push(m);
+  }
+  return chain;
+}
+
+export async function runOcr(imageBase64, mimeType = "image/png") {
+  const sharedKey = (process.env.API_KEY || "").trim();
+  const sharedProvider = (process.env.API_PROVIDER || "gemini").trim().toLowerCase();
+  const sharedBase = (process.env.API_BASE_URL || "").trim();
+  const provider = (process.env.OCR_PROVIDER || "").trim().toLowerCase() || sharedProvider;
+  const apiKey = (process.env.OCR_API_KEY || "").trim() || sharedKey || (process.env.SOLVER_API_KEY || "").trim();
+  const model = (process.env.OCR_MODEL || "gemini-3.5-flash-lite").trim();
+  const baseUrl = (process.env.OCR_BASE_URL || "").trim() || sharedBase;
+
+  if (!apiKey) throw new ProviderError("API_KEY is not configured in environment variables.", 500);
   if (!imageBase64) throw new ProviderError("No image data provided for OCR.", 400);
 
   const prompt =
-    "You are an academic OCR engine. Extract ALL text, numbers, multiple-choice options, " +
-    "and Math/Physics/Chemistry formulas from the image.\n" +
+    "You are an academic OCR engine for school and university exercises in any subject.\n" +
+    "Transcribe ALL text in the image, in its original language (usually Vietnamese, keep every diacritic).\n" +
     "Rules:\n" +
-    "- Format all mathematical, physical, and chemical formulas/equations/symbols in standard LaTeX ($...$ inline, $$...$$ block).\n" +
-    "- Preserve question structure and line breaks clearly.\n" +
-    "- Return ONLY the extracted problem text. Do NOT solve it.";
+    "- Math and physics: LaTeX, $...$ inline and $$...$$ for separate lines. Use only commands KaTeX supports: no tikz, no tabular.\n" +
+    "- Chemistry: mhchem inside math, e.g. $\\ce{2H2 + O2 ->[t^o] 2H2O}$.\n" +
+    "- Tables (data, truth tables, matching columns): Markdown tables. Variation/sign tables: a LaTeX array in $$...$$.\n" +
+    "- Program code: fenced code block with the language name, keep indentation.\n" +
+    "- Underlined parts (pronunciation, error-finding questions): <u>...</u>. Keep bold and italic as Markdown. Keep IPA symbols.\n" +
+    "- Blanks to fill in: write ____ .\n" +
+    "- Figures, graphs, maps, circuits: one line [Hình: ...] listing every label, value and relation visible in it.\n" +
+    "- Handwriting: equations joined by a brace use $\\begin{cases} ... \\\\ ... \\end{cases}$ with two backslashes between lines. Look closely at subscripts and superscripts.\n" +
+    "- Skip notebook headers (date line, ruled lines), bleed-through text, crossed-out text, and lines cut in half by the image border.\n" +
+    "- Keep abbreviations as written (no, pt, hpt, bpt, đk). Keep question numbers, options A/B/C/D and line breaks. Mark unreadable parts as [?].\n" +
+    "- Do NOT solve it and do NOT correct mistakes.\n" +
+    "- Write the transcription once, between <ocr> and </ocr>. No comments, no reasoning, no code block around it.\n" +
+    "- Only if some characters were hard to read and you had to choose between two readings, add this at the end, just before </ocr> (at most 5 lines, nothing for parts you read clearly):\n" +
+    "<<<UNSURE>>>\n" +
+    "part ||| other possible reading\n" +
+    '"part" must be copied verbatim from your transcription and appear only once.';
 
   if (provider === "gemini") {
-    const chosen = model || "gemini-3.5-flash-lite";
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(chosen)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-    const res = await fetchJsonWithRetry(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: mimeType, data: imageBase64 } }] }],
-        generationConfig: { temperature: 0.1, maxOutputTokens: 2048 },
-      }),
-    });
-    const cand = res?.candidates?.[0] || {};
-    const parts = cand?.content?.parts || [];
-    const text = parts.map((p) => p.text || "").join("\n").trim();
-    return { text, provider, model: chosen, truncated: cand?.finishReason === "MAX_TOKENS" };
+    const primary = model || "gemini-3.5-flash-lite";
+    const models = geminiModelsChain(primary, (process.env.OCR_FALLBACK_MODEL || "").trim());
+    let lastErr;
+    for (let i = 0; i < models.length; i++) {
+      const m = models[i];
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const generationConfig = { maxOutputTokens: outputLimit("gemini", OCR_MAX_OUTPUT_TOKENS, m) };
+      if (/^gemini-(helium|[3-9])/.test(m)) {
+        generationConfig.thinkingConfig = { thinkingLevel: "low" };
+      } else {
+        generationConfig.temperature = 0.1;
+      }
+      try {
+        const res = await fetchJsonWithRetry(
+          url,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: mimeType, data: imageBase64 } }] }],
+              generationConfig,
+            }),
+          },
+          i < models.length - 1
+        );
+        const cand = res?.candidates?.[0] || {};
+        const parts = (cand?.content?.parts || []).filter((p) => !p.thought);
+        const rawText = parts.map((p) => p.text || "").join("\n").trim();
+        const parsed = readOcrAnswer(rawText);
+        return {
+          text: parsed.text,
+          unsure: parsed.unsure,
+          provider,
+          model: m,
+          requestedModel: primary,
+          fellBack: i > 0,
+          truncated: cand?.finishReason === "MAX_TOKENS",
+        };
+      } catch (err) {
+        lastErr = err;
+        if (err instanceof ProviderError && [404, 429, 503, 504].includes(err.statusCode) && i < models.length - 1) continue;
+        throw err;
+      }
+    }
+    throw lastErr;
   }
 
   if (["openai", "grok", "groq", "mistral", "together", "fireworks", "openrouter", "ollama", "custom_openai"].includes(provider)) {
@@ -168,19 +268,30 @@ export async function runOcr(imageBase64, mimeType = "image/png") {
       const root = (baseUrl || "https://api.openai.com/v1").replace(/\/+$/, "");
       endpoint = root.endsWith("/chat/completions") ? root : `${root}/chat/completions`;
     }
+    const ocrPayload = {
+      model: chosen,
+      max_tokens: outputLimit(provider, OCR_MAX_OUTPUT_TOKENS, chosen),
+      messages: [{ role: "user", content: [{ type: "text", text: prompt }, { type: "image_url", image_url: { url: `data:${mimeType};base64,${imageBase64}` } }] }],
+    };
+    if (provider === "openrouter") ocrPayload.reasoning = { effort: "low" };
+    else ocrPayload.temperature = 0.1;
     const res = await fetchJsonWithRetry(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-      body: JSON.stringify({
-        model: chosen,
-        temperature: 0.1,
-        max_tokens: 2048,
-        messages: [{ role: "user", content: [{ type: "text", text: prompt }, { type: "image_url", image_url: { url: `data:${mimeType};base64,${imageBase64}` } }] }],
-      }),
+      body: JSON.stringify(ocrPayload),
     });
     const choice = res?.choices?.[0] || {};
-    const text = (choice?.message?.content || "").trim();
-    return { text, provider, model: chosen, truncated: choice?.finish_reason === "length" };
+    const rawText = (choice?.message?.content || "").trim();
+    const parsed = readOcrAnswer(rawText);
+    return {
+      text: parsed.text,
+      unsure: parsed.unsure,
+      provider,
+      model: chosen,
+      requestedModel: chosen,
+      fellBack: false,
+      truncated: choice?.finish_reason === "length",
+    };
   }
 
   if (provider === "ocrspace") {
@@ -206,18 +317,23 @@ export async function runOcr(imageBase64, mimeType = "image/png") {
   throw new ProviderError(`Unsupported OCR provider: ${provider}`, 400);
 }
 
-async function callSolverLlm(systemPrompt, userPrompt, temperature = 0.1) {
-  const provider = (process.env.SOLVER_PROVIDER || "gemini").trim().toLowerCase();
-  const apiKey = (process.env.SOLVER_API_KEY || "").trim();
+async function callSolverLlm(systemPrompt, userPrompt, temperature = 0.1, imageBase64 = "", mimeType = "image/jpeg") {
+  const sharedKey = (process.env.API_KEY || "").trim();
+  const sharedProvider = (process.env.API_PROVIDER || "gemini").trim().toLowerCase();
+  const sharedBase = (process.env.API_BASE_URL || "").trim();
+  const provider = (process.env.SOLVER_PROVIDER || "").trim().toLowerCase() || sharedProvider;
+  const apiKey = (process.env.SOLVER_API_KEY || "").trim() || sharedKey || (process.env.OCR_API_KEY || "").trim();
   const model = (process.env.SOLVER_MODEL || "gemini-4-hydrogen").trim();
   const fallbackModel = (process.env.SOLVER_FALLBACK_MODEL || "").trim();
-  const baseUrl = (process.env.SOLVER_BASE_URL || "").trim();
+  const baseUrl = (process.env.SOLVER_BASE_URL || "").trim() || sharedBase;
 
-  if (!apiKey) throw new ProviderError("SOLVER_API_KEY is not configured in environment variables.", 500);
+  if (!apiKey) throw new ProviderError("API_KEY is not configured in environment variables.", 500);
 
   if (provider === "gemini") {
     const primary = model || "gemini-4-hydrogen";
-    const models = fallbackModel && fallbackModel !== primary ? [primary, fallbackModel] : [primary];
+    const models = geminiModelsChain(primary, fallbackModel);
+    const userParts = [{ text: userPrompt }];
+    if (imageBase64) userParts.push({ inline_data: { mime_type: mimeType, data: imageBase64 } });
     let lastErr;
     for (let i = 0; i < models.length; i++) {
       const m = models[i];
@@ -230,19 +346,26 @@ async function callSolverLlm(systemPrompt, userPrompt, temperature = 0.1) {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               system_instruction: { parts: [{ text: systemPrompt }] },
-              contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+              contents: [{ role: "user", parts: userParts }],
               generationConfig: { temperature, maxOutputTokens: 4096 },
             }),
           },
           i < models.length - 1
         );
         const cand = res?.candidates?.[0] || {};
-        const parts = cand?.content?.parts || [];
-        const text = parts.map((p) => p.text || "").join("\n").trim();
-        return { text, provider, model: m, truncated: cand?.finishReason === "MAX_TOKENS" };
+        const parts = (cand?.content?.parts || []).filter((p) => !p.thought);
+        const text = stripThinking(parts.map((p) => p.text || "").join("\n"));
+        return {
+          text,
+          provider,
+          model: m,
+          requestedModel: primary,
+          fellBack: i > 0,
+          truncated: cand?.finishReason === "MAX_TOKENS",
+        };
       } catch (err) {
         lastErr = err;
-        if (err instanceof ProviderError && [404, 429, 503].includes(err.statusCode) && i < models.length - 1) continue;
+        if (err instanceof ProviderError && [404, 429, 503, 504].includes(err.statusCode) && i < models.length - 1) continue;
         throw err;
       }
     }
@@ -251,10 +374,16 @@ async function callSolverLlm(systemPrompt, userPrompt, temperature = 0.1) {
 
   if (provider === "anthropic") {
     const chosen = model || "claude-3-5-sonnet-latest";
+    const userContent = imageBase64
+      ? [
+          { type: "image", source: { type: "base64", media_type: mimeType, data: imageBase64 } },
+          { type: "text", text: userPrompt },
+        ]
+      : userPrompt;
     const res = await fetchJsonWithRetry("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
-      body: JSON.stringify({ model: chosen, max_tokens: 4096, temperature, system: systemPrompt, messages: [{ role: "user", content: userPrompt }] }),
+      body: JSON.stringify({ model: chosen, max_tokens: 4096, temperature, system: systemPrompt, messages: [{ role: "user", content: userContent }] }),
     });
     const text = (res.content || []).filter((c) => c.type === "text").map((c) => c.text || "").join("\n").trim();
     return { text, provider, model: chosen, truncated: res.stop_reason === "max_tokens" };
@@ -303,9 +432,15 @@ async function callSolverLlm(systemPrompt, userPrompt, temperature = 0.1) {
       const root = (baseUrl || "https://api.openai.com/v1").replace(/\/+$/, "");
       endpoint = root.endsWith("/chat/completions") ? root : `${root}/chat/completions`;
     }
+    const userContentOai = imageBase64
+      ? [
+          { type: "text", text: userPrompt },
+          { type: "image_url", image_url: { url: `data:${mimeType};base64,${imageBase64}` } },
+        ]
+      : userPrompt;
     const payload = {
       model: chosen,
-      messages: [{ role: "system", content: systemPrompt }, { role: "user", content: userPrompt }],
+      messages: [{ role: "system", content: systemPrompt }, { role: "user", content: userContentOai }],
     };
     if (!chosen.startsWith("o1") && !chosen.startsWith("o3")) {
       payload.temperature = temperature;
@@ -355,23 +490,44 @@ export async function extractKeywords(text) {
   return { keywords: res.text, provider: res.provider, model: res.model };
 }
 
-export async function solveProblem(text, keywords = "") {
+export async function solveProblem(text, keywords = "", imageBase64 = "", mimeType = "image/jpeg") {
   if (!text || !text.trim()) throw new ProviderError("Problem text is empty.", 400);
   enforceTokenLimit(text.trim());
   const systemPrompt =
     "Bạn là gia sư AI giải bài tập có độ chính xác cao và trình bày súc tích.\n" +
     "Quy tắc:\n" +
-    "- Kiểm tra kỹ phép tính, công thức, đơn vị và điều kiện bài toán trước khi kết luận.\n" +
+    "- Tự giải trước, sau đó mới so với các phương án. Nếu không phương án nào khớp, kiểm tra lại phép tính; vẫn không khớp thì nói rõ, KHÔNG chọn bừa.\n" +
+    "- Trước khi kết luận, kiểm tra lại phép tính, đơn vị, điều kiện xác định và trường hợp đặc biệt.\n" +
+    "- Hiểu các chữ viết tắt thường gặp khi chép tay: no = nghiệm, pt = phương trình, hpt = hệ phương trình, bpt = bất phương trình, đk = điều kiện, gt = giả thiết, kl = kết luận.\n" +
     "- Trả lời hoàn toàn bằng tiếng Việt, đủ ý và dễ hiểu, không dài dòng.\n" +
     "- Nếu đề có nhiều câu/ý (a, b, c...), trình bày gọn từng ý để tránh bị cắt ngang.\n" +
     "- Nếu đề chỉ có 1 câu dài, giải trọn vẹn và rõ ràng từng bước.\n" +
     "- KHÔNG ghi tên môn học hay dòng nhận diện môn học trong phần trả lời; đi thẳng vào lời giải.\n" +
-    "- Chỉ dùng LaTeX ($...$ inline, $$...$$ block) cho công thức Toán/Lý/Hóa thực sự, viết đúng cú pháp KaTeX.\n" +
+    "- Chỉ dùng LaTeX ($...$ inline, $$...$$ block) cho công thức Toán/Lý thực sự, viết đúng cú pháp KaTeX (không dùng tikz, tabular).\n" +
+    "- Phương trình, công thức Hóa: dùng $\\ce{...}$. Bảng số liệu: dùng bảng Markdown. Code: đặt trong khối ``` kèm tên ngôn ngữ.\n" +
+    "- Môn Văn, Sử, Địa, Ngoại ngữ...: trình bày bằng văn bản thường, không dùng LaTeX.\n" +
+    "- Đoạn [Hình: ...] là mô tả hình trong đề. Nếu thiếu dữ kiện từ hình hoặc có [?], nói rõ thay vì tự đoán.\n" +
     "- Kết thúc bằng dòng in đậm **Đáp án:** (kèm chữ cái A/B/C/D nếu là trắc nghiệm).";
   const userPrompt =
     keywords && keywords.trim()
       ? `Từ khóa & tóm tắt dữ kiện:\n${keywords.trim()}\n\nĐề bài:\n${text.strip ? text.strip() : text.trim()}`
       : `Hãy giải bài tập sau:\n\n${text.trim()}`;
-  const res = await callSolverLlm(systemPrompt, userPrompt, 0.1);
-  return { solution: res.text, provider: res.provider, model: res.model, truncated: Boolean(res.truncated) };
+  let res;
+  try {
+    res = await callSolverLlm(systemPrompt, userPrompt, 0.1, imageBase64, mimeType);
+  } catch (err) {
+    if (imageBase64 && err instanceof ProviderError && [400, 404, 415, 422].includes(err.statusCode)) {
+      res = await callSolverLlm(systemPrompt, userPrompt, 0.1);
+    } else {
+      throw err;
+    }
+  }
+  return {
+    solution: res.text,
+    provider: res.provider,
+    model: res.model,
+    requestedModel: res.requestedModel || res.model,
+    fellBack: Boolean(res.fellBack),
+    truncated: Boolean(res.truncated),
+  };
 }

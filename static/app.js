@@ -4,6 +4,7 @@
   const SOFT_TOKEN_LIMIT = 600;
   const HARD_TOKEN_LIMIT = 1000;
   const THEME_KEY = "imagesearch_solver_theme";
+  const ENHANCE_KEY = "isearch_netlify_enhance_v1";
   const SESSION_KEY = "isearch_netlify_session_v1";
   const HISTORY_KEY = "isearch_netlify_history_v1";
   const MAX_HISTORY_ITEMS = 25;
@@ -13,6 +14,7 @@
   // State
   let loadedImage = null;
   let loadedImageDataUrl = "";
+  let enhancedPreview = null;
   let lastSolutionTruncated = false;
   let currentHistoryId = null;
   let imageScale = 1;
@@ -29,6 +31,7 @@
   let undoStack = [];
   let redoStack = [];
   let lastCommittedText = "";
+  let unsureParts = [];
 
   // DOM Elements
   const btnThemeToggle = $("btnThemeToggle");
@@ -44,8 +47,7 @@
   const cropperWrapper = $("cropperWrapper");
   const cropCanvas = $("cropCanvas");
   const ctx = cropCanvas.getContext("2d");
-  const cropInfo = $("cropInfo");
-  const btnSelectAll = $("btnSelectAll");
+  const chkEnhance = $("chkEnhance");
   const btnClearCrop = $("btnClearCrop");
   const btnChangeImage = $("btnChangeImage");
   const btnRunOcr = $("btnRunOcr");
@@ -56,6 +58,7 @@
   const ocrLoading = $("ocrLoading");
   const btnStopOcr = $("btnStopOcr");
   const ocrPreview = $("ocrPreview");
+  const unsurePanel = $("unsurePanel");
   const btnUndoText = $("btnUndoText");
   const btnRedoText = $("btnRedoText");
   const btnToggleEdit = $("btnToggleEdit");
@@ -72,6 +75,7 @@
   const btnClearKeywords = $("btnClearKeywords");
 
   const btnSolve = $("btnSolve");
+  const chkSendImage = $("chkSendImage");
   const quotaBadge = $("quotaBadge");
   const solutionEmptyState = $("solutionEmptyState");
   const solutionLoading = $("solutionLoading");
@@ -91,6 +95,39 @@
   const historyList = $("historyList");
   const btnCloseHistory = $("btnCloseHistory");
   const btnClearHistory = $("btnClearHistory");
+
+  const ocrProgress = window.ISearchStream?.createProgress(ocrLoading) || null;
+  const solveProgress = window.ISearchStream?.createProgress(solutionLoading) || null;
+
+  function displayModelName(modelId) {
+    if (!modelId) return "";
+    let name = String(modelId).trim();
+    if (name.includes("/")) name = name.split("/").pop();
+    if (name.includes(":")) name = name.split(":")[0];
+    return name
+      .split(/[-_]+/)
+      .filter(Boolean)
+      .map((part) => {
+        const lower = part.toLowerCase();
+        if (["gpt", "vl", "glm", "ai", "api"].includes(lower)) return lower.toUpperCase();
+        if (lower === "openai") return "OpenAI";
+        if (lower === "openrouter") return "OpenRouter";
+        if (lower === "deepseek") return "DeepSeek";
+        if (/^o[134]$/.test(lower)) return lower;
+        return part.charAt(0).toUpperCase() + part.slice(1);
+      })
+      .join(" ");
+  }
+
+  function formatModelNote(res) {
+    const used = displayModelName(res?.model);
+    if (!used) return "";
+    if (res?.fellBack && res?.requestedModel && res.requestedModel !== res.model) {
+      const req = displayModelName(res.requestedModel);
+      return `${used}; fell back from ${req}`;
+    }
+    return used;
+  }
 
   // ========================
   // Persistence & History
@@ -317,20 +354,10 @@
       const title = document.createElement("div");
       title.className = "history-title";
       const previewSource = (item.ocrText || "Untitled problem").replace(/\r?\n+/g, " ").trim().slice(0, 180);
-      title.textContent = previewSource;
-      if (window.renderMathInElement) {
-        try {
-          window.renderMathInElement(title, {
-            delimiters: [
-              { left: "$$", right: "$$", display: false },
-              { left: "$", right: "$", display: false },
-              { left: "\\[", right: "\\]", display: false },
-              { left: "\\(", right: "\\)", display: false },
-            ],
-            throwOnError: false,
-            strict: false,
-          });
-        } catch {}
+      if (window.ISearchRender) {
+        window.ISearchRender.renderInline(title, previewSource);
+      } else {
+        title.textContent = previewSource;
       }
       const meta = document.createElement("div");
       meta.className = "history-meta";
@@ -438,6 +465,8 @@
       solveAbortController.abort();
       solveAbortController = null;
     }
+    ocrProgress?.stop();
+    solveProgress?.stop();
   }
 
   function loadImageFromDataUrl(dataUrl) {
@@ -447,6 +476,7 @@
       loadedImage = img;
       loadedImageDataUrl = compressImageForStorage(img) || dataUrl;
       currentHistoryId = null;
+      unsureParts = [];
       dropZone.classList.add("hidden");
       cropperWrapper.classList.remove("hidden");
       if (ocrTextEditor.value) recordTextChange("");
@@ -480,6 +510,10 @@
     cropCanvas.width = cw;
     cropCanvas.height = ch;
 
+    enhancedPreview = chkEnhance?.checked && window.ISearchImage
+      ? window.ISearchImage.toCanvas(loadedImage, { maxSide: Math.max(cw, ch), enhanced: true })
+      : null;
+
     if (resetCrop) {
       cropRect = null;
     }
@@ -492,10 +526,9 @@
     const ch = cropCanvas.height;
 
     ctx.clearRect(0, 0, cw, ch);
-    ctx.drawImage(loadedImage, 0, 0, cw, ch);
+    ctx.drawImage(enhancedPreview || loadedImage, 0, 0, cw, ch);
 
     if (!cropRect || cropRect.w < 8 || cropRect.h < 8) {
-      cropInfo.textContent = `Full image (${loadedImage.naturalWidth}×${loadedImage.naturalHeight}px) — Drag to crop`;
       return;
     }
 
@@ -525,10 +558,6 @@
       ctx.fill();
       ctx.stroke();
     });
-
-    const realW = Math.round(w / imageScale);
-    const realH = Math.round(h / imageScale);
-    cropInfo.textContent = `Cropped: ${realW}×${realH}px`;
   }
 
   function getCanvasCoords(evt) {
@@ -613,11 +642,13 @@
       drawCropOverlay();
     });
 
-    btnSelectAll.addEventListener("click", () => {
-      if (!loadedImage) return;
-      cropRect = { x: 0, y: 0, w: cropCanvas.width, h: cropCanvas.height };
-      drawCropOverlay();
-    });
+    if (chkEnhance) {
+      chkEnhance.checked = localStorage.getItem(ENHANCE_KEY) === "1";
+      chkEnhance.addEventListener("change", () => {
+        localStorage.setItem(ENHANCE_KEY, chkEnhance.checked ? "1" : "0");
+        if (loadedImage) renderCanvasImage(false);
+      });
+    }
 
     btnClearCrop.addEventListener("click", () => {
       cropRect = null;
@@ -628,8 +659,10 @@
       cancelActiveRequests();
       loadedImage = null;
       loadedImageDataUrl = "";
+      enhancedPreview = null;
       cropRect = null;
       currentHistoryId = null;
+      unsureParts = [];
       ocrLoading.classList.add("hidden");
       if (ocrTextEditor.value) recordTextChange("");
       applyTextValue("", "edit");
@@ -646,7 +679,7 @@
     });
   }
 
-  function exportCroppedBase64() {
+  function exportCroppedBase64(enhanced = false) {
     if (!loadedImage) return null;
     let sx = 0;
     let sy = 0;
@@ -660,13 +693,18 @@
       sh = Math.min(loadedImage.naturalHeight - sy, Math.round(cropRect.h / imageScale));
     }
 
+    if (window.ISearchImage) {
+      const rect = cropRect && cropRect.w >= 10 && cropRect.h >= 10 ? { x: sx, y: sy, w: sw, h: sh } : null;
+      return window.ISearchImage.toPayload(loadedImage, { rect, enhanced });
+    }
+
     const offscreen = document.createElement("canvas");
     offscreen.width = sw;
     offscreen.height = sh;
     offscreen.getContext("2d").drawImage(loadedImage, sx, sy, sw, sh, 0, 0, sw, sh);
 
-    const dataUrl = offscreen.toDataURL("image/png");
-    return { base64: dataUrl.split(",")[1], mimeType: "image/png" };
+    const dataUrl = offscreen.toDataURL("image/jpeg", 0.92);
+    return { base64: dataUrl.split(",")[1], mimeType: "image/jpeg" };
   }
 
   // ========================
@@ -867,55 +905,91 @@
     return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   }
 
-  function renderFormattedMath(targetEl, markdownText) {
-    const mathTokens = [];
-    const stash = (match) => {
-      const idx = mathTokens.length;
-      mathTokens.push(match);
-      return `@@MATH_TOKEN_${idx}@@`;
-    };
-
-    // Protect block & inline LaTeX from Marked (prevents _ * \\ corruption)
-    let protectedText = String(markdownText || "");
-    protectedText = protectedText.replace(/\$\$[\s\S]+?\$\$/g, stash);
-    protectedText = protectedText.replace(/\\\[[\s\S]+?\\\]/g, stash);
-    protectedText = protectedText.replace(/\\\([\s\S]+?\\\)/g, stash);
-    protectedText = protectedText.replace(/(?<!\\)\$(?!\s)([^\n$]+?)(?<!\s)\$/g, stash);
-
-    let html = window.marked
-      ? window.marked.parse(protectedText, { breaks: true })
-      : escapeHtmlForMath(protectedText).replace(/\n/g, "<br>");
-
-    // Restore math blocks safely
-    html = html.replace(/@@MATH_TOKEN_(\d+)@@/g, (_, idx) => {
-      const raw = mathTokens[Number(idx)] || "";
-      return escapeHtmlForMath(raw);
-    });
-
-    targetEl.innerHTML = html;
-
-    if (window.renderMathInElement) {
-      try {
-        window.renderMathInElement(targetEl, {
-          delimiters: [
-            { left: "$$", right: "$$", display: true },
-            { left: "$", right: "$", display: false },
-            { left: "\\[", right: "\\]", display: true },
-            { left: "\\(", right: "\\)", display: false },
-          ],
-          throwOnError: false,
-          strict: false,
-        });
-      } catch {
-        // Ignore malformed math
-      }
+  function renderFormattedMath(targetEl, markdownText, options) {
+    if (window.ISearchRender) {
+      window.ISearchRender.renderRich(targetEl, markdownText, options);
+      return;
     }
+    targetEl.textContent = String(markdownText || "");
+    targetEl.style.whiteSpace = "pre-wrap";
+  }
+
+  // Parts the user has already edited away are no longer in the text
+  const currentUnsure = () => unsureParts.filter((u) => ocrTextEditor.value.includes(u.part));
+
+  function renderUnsurePanel() {
+    if (!unsurePanel) return;
+    const text = ocrTextEditor.value;
+    const list = currentUnsure();
+    const show = !ocrPreview.classList.contains("hidden") && (list.length > 0 || text.includes("[?]"));
+    unsurePanel.classList.toggle("hidden", !show);
+    if (!show) return;
+
+    const renderInline = window.ISearchRender?.renderInline;
+    const isInMath = window.ISearchRender?.isInMath;
+    const draw = (target, value, at) => {
+      if (!renderInline) {
+        target.textContent = value;
+        return;
+      }
+      const isMath = !value.includes("$") && isInMath ? isInMath(text, at) : false;
+      renderInline(target, isMath ? `$${value}$` : value);
+      // Half a formula cannot be drawn
+      if (target.querySelector(".katex-error")) target.textContent = value;
+    };
+    const makeButton = (className, onClick) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = `btn btn-xs ${className}`;
+      button.addEventListener("click", onClick);
+      return button;
+    };
+    const rows = list.map((u) => {
+      const at = text.indexOf(u.part);
+      const row = document.createElement("div");
+      row.className = "unsure-row";
+      const part = document.createElement("span");
+      part.className = "unsure";
+      draw(part, u.part, at);
+      row.append(part);
+      const settle = () => {
+        unsureParts = unsureParts.filter((x) => x !== u);
+      };
+      // With several matches it is unknown which one is meant
+      if (u.alt && at === text.lastIndexOf(u.part)) {
+        const change = makeButton("btn-glass", () => {
+          settle();
+          const next = text.slice(0, at) + u.alt + text.slice(at + u.part.length);
+          recordTextChange(next);
+          applyTextValue(next, "preview");
+        });
+        const alt = document.createElement("span");
+        draw(alt, u.alt, at);
+        change.append("Change to ", alt);
+        row.append(change);
+      }
+      const keep = makeButton("btn-ghost", () => {
+        settle();
+        setOcrViewMode("preview");
+      });
+      keep.textContent = "Keep";
+      row.append(keep);
+      return row;
+    });
+    const title = document.createElement("p");
+    title.textContent = list.length
+      ? "The model was not sure about these parts. Compare them with the image."
+      : "";
+    if (text.includes("[?]")) {
+      title.textContent += `${list.length ? " " : ""}[?] marks text it could not read. Click Edit to type it.`;
+    }
+    unsurePanel.replaceChildren(title, ...rows);
   }
 
   function setOcrViewMode(mode) {
     const hasText = ocrTextEditor.value.trim().length > 0;
     if (mode === "preview" && hasText) {
-      renderFormattedMath(ocrPreview, ocrTextEditor.value);
+      renderFormattedMath(ocrPreview, ocrTextEditor.value, { highlight: currentUnsure().map((u) => u.part) });
       ocrPreview.classList.remove("hidden");
       ocrTextEditor.classList.add("hidden");
       btnToggleEdit.classList.remove("hidden");
@@ -930,6 +1004,7 @@
         btnToggleEdit.classList.add("hidden");
       }
     }
+    renderUnsurePanel();
   }
 
   function renderSolution(markdownText) {
@@ -964,15 +1039,18 @@
     ocrAbortController = controller;
     isExtracting = true;
     syncActionButtons();
+    unsureParts = [];
+    unsurePanel?.classList.add("hidden");
     ocrPreview.classList.add("hidden");
     ocrTextEditor.classList.add("hidden");
     btnToggleEdit.classList.add("hidden");
     ocrLoading.classList.remove("hidden");
+    ocrProgress?.start("Extracting text...");
     clearSolutionUI();
     setProcessStatus("working", "Cropping selection and extracting text...");
 
     try {
-      const imgData = exportCroppedBase64();
+      const imgData = exportCroppedBase64(Boolean(chkEnhance?.checked));
       const res = await postJson(
         "/api/ocr",
         {
@@ -983,12 +1061,17 @@
       );
 
       if (controller.signal.aborted) return;
+      ocrProgress?.stop();
       ocrLoading.classList.add("hidden");
       const nextText = res.text || "";
+      unsureParts = Array.isArray(res.unsure) ? res.unsure : [];
       recordTextChange(nextText);
       applyTextValue(nextText, nextText ? "preview" : "edit");
 
+      const modelNote = formatModelNote(res);
+      const modelSuffix = modelNote ? ` (${modelNote})` : "";
       if (!nextText) {
+        unsureParts = [];
         currentHistoryId = null;
         setProcessStatus("error", "No text detected. Try cropping a clearer region.");
       } else {
@@ -1000,12 +1083,13 @@
           truncated: false,
         });
         if (res.truncated) {
-          setProcessStatus("idle", "Extracted text reached length limit. Crop smaller parts for remaining questions.");
+          setProcessStatus("idle", `Extracted text reached length limit${modelSuffix}. Crop smaller parts for remaining questions.`);
         } else {
-          setProcessStatus("done", "Text extracted. Click Edit to modify, or click Solve.");
+          setProcessStatus("done", `Text extracted${modelSuffix}. Click Edit to modify, or click Solve.`);
         }
       }
     } catch (err) {
+      ocrProgress?.stop();
       ocrLoading.classList.add("hidden");
       setOcrViewMode(ocrTextEditor.value.trim() ? "preview" : "edit");
       if (err.name === "AbortError" || controller.signal.aborted) {
@@ -1056,6 +1140,7 @@
     solutionEmptyState.classList.add("hidden");
     solutionTruncatedNotice.classList.add("hidden");
     solutionLoading.classList.remove("hidden");
+    solveProgress?.start("Solving...");
 
     try {
       let kw = extractedKeywords;
@@ -1065,19 +1150,30 @@
 
       if (controller.signal.aborted) return;
       setProcessStatus("working", "Solving problem...");
-      const res = await postJson("/api/solve", { text, keywords: kw }, controller.signal);
+      const solvePayload = { text, keywords: kw };
+      if (chkSendImage?.checked && loadedImage) {
+        const solverImg = exportCroppedBase64(false);
+        if (solverImg) {
+          solvePayload.imageBase64 = solverImg.base64;
+          solvePayload.mimeType = solverImg.mimeType;
+        }
+      }
+      const res = await postJson("/api/solve", solvePayload, controller.signal);
 
       if (controller.signal.aborted) return;
+      solveProgress?.stop();
       lastSolutionTruncated = Boolean(res.truncated);
       renderSolution(res.solution || "No solution returned.");
       if (res.quota) updateQuotaUI(res.quota);
       solutionLoading.classList.add("hidden");
       solutionSection.classList.remove("hidden");
+      const modelNote = formatModelNote(res);
+      const modelSuffix = modelNote ? ` (${modelNote})` : "";
       if (res.truncated) {
         solutionTruncatedNotice.classList.remove("hidden");
-        setProcessStatus("idle", "Reached output limit. Solve remaining questions separately.");
+        setProcessStatus("idle", `Reached output limit${modelSuffix}. Solve remaining questions separately.`);
       } else {
-        setProcessStatus("done", "Solved!");
+        setProcessStatus("done", `Solved${modelSuffix}!`);
       }
       if (res.solution) {
         currentHistoryId = updateHistoryEntry(currentHistoryId, {
@@ -1089,6 +1185,7 @@
         });
       }
     } catch (err) {
+      solveProgress?.stop();
       solutionLoading.classList.add("hidden");
       solutionEmptyState.classList.remove("hidden");
       if (err.name === "AbortError" || controller.signal.aborted) {
@@ -1142,6 +1239,7 @@
     });
     btnClearText.addEventListener("click", () => {
       if (!ocrTextEditor.value) return;
+      unsureParts = [];
       recordTextChange("");
       applyTextValue("", "edit");
     });
@@ -1166,6 +1264,7 @@
       const ctrl = ocrAbortController;
       ocrAbortController = null;
       isExtracting = false;
+      ocrProgress?.stop();
       ocrLoading.classList.add("hidden");
       setOcrViewMode(ocrTextEditor.value.trim() ? "preview" : "edit");
       syncActionButtons();
@@ -1178,6 +1277,7 @@
       const ctrl = solveAbortController;
       solveAbortController = null;
       isSolving = false;
+      solveProgress?.stop();
       solutionLoading.classList.add("hidden");
       if (solutionSection.classList.contains("hidden")) {
         solutionEmptyState.classList.remove("hidden");

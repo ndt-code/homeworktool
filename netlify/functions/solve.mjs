@@ -18,7 +18,12 @@ export default async (req) => {
       });
     }
     const body = await req.json();
-    const result = await solveProblem(body?.text || "", body?.keywords || "");
+    const result = await solveProblem(
+      body?.text || "",
+      body?.keywords || "",
+      body?.imageBase64 || "",
+      body?.mimeType || "image/jpeg"
+    );
     const nextTimestamps = [...timestamps, Date.now() / 1000];
     const nextQuota = {
       ...status,

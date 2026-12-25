@@ -120,6 +120,8 @@ class AppHandler(BaseHTTPRequestHandler):
                 result = solve_problem(
                     text=body.get("text", ""),
                     keywords=body.get("keywords", ""),
+                    image_base64=body.get("imageBase64", ""),
+                    mime_type=body.get("mimeType", "image/jpeg"),
                 )
                 result["quota"] = consume_solve_quota()
                 self._send_json(200, result)

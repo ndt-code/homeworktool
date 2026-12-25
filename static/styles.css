@@ -949,3 +949,145 @@ html, body {
 [data-theme="light"] .nav-btn-badge {
   color: #4338ca;
 }
+
+/* Scrollable Markdown tables (from render.js) */
+.table-scroll {
+  overflow-x: auto;
+  margin: 10px 0;
+}
+.table-scroll table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.9em;
+}
+.table-scroll th,
+.table-scroll td {
+  border: 1px solid var(--glass-border);
+  padding: 6px 10px;
+  text-align: left;
+}
+.table-scroll th {
+  background: var(--glass-highlight);
+  font-weight: 600;
+}
+
+/* Sleek toggle switches & aligned crop toolbar (ported from iSearch) */
+.cropper-toolbar {
+  justify-content: flex-end;
+}
+.crop-actions {
+  align-items: center;
+  gap: 8px;
+}
+.switch {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex-shrink: 0;
+  width: 38px;
+  height: 22px;
+  margin: 0;
+  border-radius: 999px;
+  border: 1px solid var(--input-border);
+  background: var(--input-bg);
+  cursor: pointer;
+  transition: background-color 0.22s ease, border-color 0.22s ease, box-shadow 0.2s ease;
+}
+.switch::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--text-secondary);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.22s ease;
+}
+.switch:checked {
+  background: var(--accent-gradient) border-box;
+  border-color: transparent;
+}
+.switch:checked::before {
+  transform: translateX(16px);
+  background: #fff;
+}
+.switch:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.35);
+}
+.switch:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Unsure OCR highlights & review panel */
+.unsure {
+  background: var(--warn-bg);
+  color: inherit;
+  border-bottom: 2px solid var(--warn-text);
+  border-radius: 4px;
+  padding: 0 3px;
+}
+.unsure-block {
+  display: block;
+  padding: 1px 6px;
+}
+.unsure-panel {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 0.85rem;
+}
+.unsure-panel p {
+  margin: 0;
+  color: var(--warn-text);
+}
+.unsure-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Progress timer & thinking display */
+.thinking-text {
+  margin: 0;
+  max-width: 460px;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  text-align: center;
+  color: var(--text-secondary);
+}
+.ocr-loading .loading-label,
+.solution-loading .loading-label {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Narrow screens: header buttons keep only their icon */
+@media (max-width: 640px) {
+  .navbar {
+    padding: 12px 14px;
+    gap: 10px;
+  }
+  .nav-actions {
+    gap: 8px;
+  }
+  .nav-actions .btn-label {
+    display: none;
+  }
+  .nav-actions .btn {
+    position: relative;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    flex-shrink: 0;
+  }
+  .nav-actions .nav-btn-badge {
+    position: absolute;
+    top: -6px;
+    right: -6px;
+    background: var(--accent-primary);
+    color: #fff;
+  }
+}
